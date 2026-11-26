@@ -27,6 +27,13 @@ class CashbookController extends Controller
         return ApiResponse::resource('Cashbooks retrieved successfully.', CashbookResource::collection($cashbooks));
     }
 
+    public function all(): JsonResponse
+    {
+        $cashbooks = $this->cashbookService->paginate();
+
+        return ApiResponse::resource('Cashbooks retrieved successfully.', CashbookResource::collection($cashbooks));
+    }
+
     public function close(CloseCashbookRequest $request): JsonResponse
     {
         $cashbook = Cashbook::query()->findOrFail($request->validated('cashbook_id'));

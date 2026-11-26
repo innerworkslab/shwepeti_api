@@ -187,6 +187,54 @@ class PosCashbookModuleTest extends TestCase
             ->assertJsonMissing(['code' => 'INACTIVE']);
     }
 
+    public function test_it_lists_all_active_cashbooks_without_pagination(): void
+    {
+        $adminCash = $this->createCashbook(['type' => CashbookTypeEnum::Cash->value]);
+        $adminBank = $this->createCashbook(['type' => CashbookTypeEnum::Bank->value]);
+        $posCash = $this->createCashbook(['type' => CashbookTypeEnum::PosCash->value]);
+        $posBank = $this->createCashbook(['type' => CashbookTypeEnum::PosBank->value]);
+        $this->createCashbook(['type' => CashbookTypeEnum::Cash->value, 'is_active' => false]);
+        $this->createCashbook(['type' => CashbookTypeEnum::PosCash->value, 'is_active' => false]);
+        $user = User::factory()->withPermissions(['cashbooks.view'])->create([
+            'portal_access' => UserPortalAccessEnum::Pos->value,
+        ]);
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/v1/pos/cashbooks/all?page=1&per_page=1')
+            ->assertOk()
+            ->assertJsonCount(4, 'data')
+            ->assertJsonFragment(['id' => $adminCash->id, 'is_active' => true])
+            ->assertJsonFragment(['id' => $adminBank->id, 'is_active' => true])
+            ->assertJsonFragment(['id' => $posCash->id, 'is_active' => true])
+            ->assertJsonFragment(['id' => $posBank->id, 'is_active' => true])
+            ->assertJsonPath('meta', []);
+    }
+
+    public function test_all_cashbooks_returns_401_without_authentication(): void
+    {
+        $this->getJson('/api/v1/pos/cashbooks/all')->assertUnauthorized();
+    }
+
+    public function test_all_cashbooks_returns_403_without_pos_access(): void
+    {
+        $user = User::factory()->withPermissions(['cashbooks.view'])->create([
+            'portal_access' => UserPortalAccessEnum::Admin->value,
+        ]);
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/v1/pos/cashbooks/all')
+            ->assertForbidden();
+    }
+
+    public function test_all_cashbooks_returns_403_without_view_permission(): void
+    {
+        $user = User::factory()->create(['portal_access' => UserPortalAccessEnum::Pos->value]);
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/v1/pos/cashbooks/all')
+            ->assertForbidden();
+    }
+
     public function test_it_lists_only_pos_cashbook_transactions_including_inactive_history(): void
     {
         $cash = $this->createTransaction($this->createCashbook(['type' => CashbookTypeEnum::PosCash->value]));

@@ -42,6 +42,7 @@ Route::prefix('v1/admin')->group(function (): void {
         Route::get('permissions', [PermissionController::class, 'index'])->middleware('feature:users.manage_permissions');
 
         Route::get('reports/profit-and-loss', [ProfitAndLossReportController::class, 'index'])->middleware('feature:reports.profit_and_loss')->name('admin.reports.profit-and-loss');
+        Route::get('reports/profit-and-loss/export', [ProfitAndLossReportController::class, 'export'])->middleware('feature:reports.profit_and_loss')->name('admin.reports.profit-and-loss.export');
         Route::get('reports/{report}', [HotelReportController::class, 'index'])->middleware('feature:reports.hotel')
             ->whereIn('report', ['daily-summary', 'room-occupancy', 'room-revenue', 'guest-balances', 'food-sales', 'top-selling-items', 'other-bills', 'inventory-balance', 'low-stock', 'depreciation'])
             ->name('admin.reports.hotel');

@@ -54,7 +54,7 @@ class BookingService
             $bookingType ??= $checkInNow ? BookingTypeEnum::WalkIn->value : BookingTypeEnum::Reservation->value;
             $checkInNow = $bookingType === BookingTypeEnum::WalkIn->value || $checkInNow;
 
-            if ($bookingType === BookingTypeEnum::Reservation->value) {
+            if ($bookingType === BookingTypeEnum::Reservation->value && ! $expectedCheckInAt->isSameDay($expectedCheckOutAt)) {
                 $expectedCheckInAt = $this->reservationCheckInAt($expectedCheckInAt);
                 $expectedCheckOutAt = $this->reservationCheckOutAt($expectedCheckOutAt);
             }
@@ -397,6 +397,7 @@ class BookingService
 
     private function ensureExpectedCheckoutAfterCheckin(Carbon $expectedCheckInAt, Carbon $expectedCheckOutAt): void
     {
+
         if ($expectedCheckOutAt->gt($expectedCheckInAt)) {
             return;
         }

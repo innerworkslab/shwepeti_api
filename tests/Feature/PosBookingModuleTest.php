@@ -552,7 +552,32 @@ class PosBookingModuleTest extends TestCase
             ->assertJsonPath('data.expected_check_out_at', '2026-10-16 11:30:00');
     }
 
-    public function test_it_blocks_same_day_reservation_after_policy_time_normalization(): void
+    public function test_it_preserves_same_day_reservation_times(): void
+    {
+        $room = $this->createAvailableRoom();
+
+        $response = $this->withHeaders($this->posAuthHeaders())
+            ->postJson('/api/v1/pos/bookings', [
+                'room_id' => $room->id,
+                'guest_name' => 'Same-Day Reservation Guest',
+                'expected_check_in_at' => '2026-11-26 13:47:31',
+                'expected_check_out_at' => '2026-11-26 17:47:38',
+            ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.booking_type', BookingTypeEnum::Reservation->value)
+            ->assertJsonPath('data.status', BookingStatusEnum::Reserved->value)
+            ->assertJsonPath('data.expected_check_in_at', '2026-11-26 13:47:31')
+            ->assertJsonPath('data.expected_check_out_at', '2026-11-26 17:47:38');
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $response->json('data.id'),
+            'expected_check_in_at' => '2026-11-26 13:47:31',
+            'expected_check_out_at' => '2026-11-26 17:47:38',
+        ]);
+    }
+
+    public function test_it_returns_422_when_same_day_reservation_checkout_is_before_checkin(): void
     {
         $room = $this->createAvailableRoom();
 
@@ -561,8 +586,8 @@ class PosBookingModuleTest extends TestCase
                 'room_id' => $room->id,
                 'booking_type' => BookingTypeEnum::Reservation->value,
                 'guest_name' => 'Invalid Reservation Guest',
-                'expected_check_in_at' => '2026-10-14 08:00:00',
-                'expected_check_out_at' => '2026-10-14 20:00:00',
+                'expected_check_in_at' => '2026-10-14 20:00:00',
+                'expected_check_out_at' => '2026-10-14 08:00:00',
             ])
             ->assertUnprocessable()
             ->assertJsonValidationErrors('expected_check_out_at');

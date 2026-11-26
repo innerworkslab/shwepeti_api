@@ -24,9 +24,35 @@ class CashbookExportService
         abort_if($forPos && ! in_array($cashbook->type, [CashbookTypeEnum::PosCash, CashbookTypeEnum::PosBank], true), 404);
 
         $filters['cashbook_id'] = $cashbook->id;
-        $rows = $this->transactionService->paginate($filters)->map(fn (CashbookTransaction $transaction): array => [
+        $rows = $this->transactionService->paginate($filters)->map($this->transactionRow(...))->all();
+
+        return $this->download('cashbook-transactions', $cashbook, $filters, $rows, $this->transactionService->summary($filters));
+    }
+
+    /** @param array{cashbook_id?: ?int, search?: ?string, transaction_type?: ?string, date_from?: ?string, date_to?: ?string} $filters */
+    public function posTransactions(array $filters): StreamedResponse
+    {
+        $rows = $this->transactionService->paginateForPos($filters)->map(fn (CashbookTransaction $transaction): array => [
+            ...$this->transactionRow($transaction),
+            'cashbook_name' => $transaction->cashbook->name,
+        ])->all();
+
+        return $this->exporter->download([
+            'report' => 'pos-cashbook-transactions',
+            'date_from' => $filters['date_from'] ?? '',
+            'date_to' => $filters['date_to'] ?? '',
+            'currency' => 'MMK',
+            'rows' => $rows,
+            'summary' => $this->transactionService->summary($filters),
+        ], 'pos-cashbook-transactions.xlsx');
+    }
+
+    /** @return array{id: int, cashbook_id: int, reference_no: string, transaction_date: string, transaction_type: string, amount: string, balance_after: string, remark: ?string, created_by: ?int} */
+    private function transactionRow(CashbookTransaction $transaction): array
+    {
+        return [
             'id' => $transaction->id,
-            'cashbook_id' => $cashbook->id,
+            'cashbook_id' => $transaction->cashbook_id,
             'reference_no' => $transaction->reference_no,
             'transaction_date' => $transaction->transaction_date->format('Y-m-d H:i:s'),
             'transaction_type' => $transaction->transaction_type->value,
@@ -34,9 +60,7 @@ class CashbookExportService
             'balance_after' => $transaction->balance_after,
             'remark' => $transaction->remark,
             'created_by' => $transaction->created_by,
-        ])->all();
-
-        return $this->download('cashbook-transactions', $cashbook, $filters, $rows, $this->transactionService->summary($filters));
+        ];
     }
 
     /** @param array{date_from?: ?string, date_to?: ?string} $filters */
@@ -72,10 +96,6 @@ class CashbookExportService
             'summary' => ['cashbook_id' => $cashbook->id, 'cashbook_name' => $cashbook->name, ...$summary],
         ];
 
-        return response()->streamDownload(
-            fn () => $this->exporter->write($result),
-            "{$report}_{$cashbook->id}.xlsx",
-            ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'private, no-store'],
-        );
+        return $this->exporter->download($result, "{$report}_{$cashbook->id}.xlsx");
     }
 }

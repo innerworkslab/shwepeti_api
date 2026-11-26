@@ -16,6 +16,29 @@ class CashbookExportTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_pos_transaction_exports_keep_supporting_the_existing_client(): void
+    {
+        $this->authenticate('pos');
+        $cashbook = $this->cashbook();
+        $this->record($cashbook, 'transactions', '2026-11-01');
+        $this->record($cashbook, 'transactions', '2026-11-14');
+        $this->record($cashbook, 'transactions', '2026-11-15');
+        $this->record($this->cashbook(), 'transactions', '2026-11-01');
+
+        $perCashbook = route('pos.cashbooks.transactions.export', [
+            'cashbook' => $cashbook,
+            'date_from' => '2026-11-01',
+            'date_to' => '2026-11-14',
+        ], absolute: false);
+        $this->assertSame("/api/v1/pos/cashbooks/{$cashbook->id}/transactions/export?date_from=2026-11-01&date_to=2026-11-14", $perCashbook);
+        $download = $this->getJson($perCashbook)->assertOk()->assertDownload("cashbook-transactions_{$cashbook->id}.xlsx");
+        $this->assertCount(3, $this->sheet($download->streamedContent())->sheetData->row);
+
+        $legacy = $this->getJson('/api/v1/pos/cashbook-transactions/export?cashbook_id='.$cashbook->id)
+            ->assertOk()->assertDownload('pos-cashbook-transactions.xlsx');
+        $this->assertCount(4, $this->sheet($legacy->streamedContent())->sheetData->row);
+    }
+
     #[DataProvider('exports')]
     public function test_export_filters_cashbook_and_inclusive_dates_without_pagination(string $portal, string $kind): void
     {

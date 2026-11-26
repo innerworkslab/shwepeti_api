@@ -29,6 +29,7 @@ use App\Models\Warehouse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
+use ZipArchive;
 
 class ProfitAndLossReportTest extends TestCase
 {
@@ -37,6 +38,46 @@ class ProfitAndLossReportTest extends TestCase
     private const ENDPOINT = '/api/v1/admin/reports/profit-and-loss';
 
     private const PERIOD = '?date_from=2026-10-01&date_to=2026-10-31';
+
+    public function test_exports_profit_and_loss_as_numeric_amounts_for_the_selected_period(): void
+    {
+        $this->cashEntry('expense', 20.25);
+        $this->cashEntry('income', 500, date: '2026-11-01 00:00:00');
+        $this->inventoryEntry(['total_cost' => null]);
+        $this->actingAs(User::factory()->withPermissions()->create(['role' => UserRoleEnum::HotelAdministrator]));
+
+        $response = $this->getJson(self::ENDPOINT.'/export'.self::PERIOD)
+            ->assertOk()
+            ->assertDownload('profit-and-loss_2026-10-01_2026-10-31.xlsx')
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+
+        $path = tempnam(sys_get_temp_dir(), 'profit-and-loss-test-');
+        file_put_contents($path, $response->streamedContent());
+        $zip = new ZipArchive;
+        try {
+            $this->assertTrue($zip->open($path));
+            $report = simplexml_load_string($zip->getFromName('xl/worksheets/sheet1.xml'));
+            $rows = $report->sheetData->row;
+            $this->assertCount(11, $rows);
+            $this->assertSame('Total Expense', (string) $rows[9]->c[0]->is->t);
+            $this->assertSame('20.25', (string) $rows[9]->c[1]->v);
+            $this->assertSame('Profit / Loss', (string) $rows[10]->c[0]->is->t);
+            $this->assertSame('-20.25', (string) $rows[10]->c[1]->v);
+
+            $details = simplexml_load_string($zip->getFromName('xl/worksheets/sheet2.xml'));
+            $metadata = [];
+            foreach ($details->sheetData->row as $row) {
+                $metadata[(string) $row->c[0]->is->t] = (string) $row->c[1]->is->t;
+            }
+            $this->assertSame('2026-10-01', $metadata['Date From']);
+            $this->assertSame('2026-10-31', $metadata['Date To']);
+            $this->assertSame('MMK', $metadata['Currency']);
+            $this->assertSame('1', $metadata['Summary Missing Cost Count']);
+        } finally {
+            $zip->close();
+            unlink($path);
+        }
+    }
 
     public function test_returns_revenue_expenses_and_profit_without_double_counting(): void
     {
@@ -180,11 +221,13 @@ class ProfitAndLossReportTest extends TestCase
         $this->actingAs(User::factory()->withPermissions()->create(['role' => UserRoleEnum::HotelAdministrator]));
 
         $this->getJson(self::ENDPOINT.$query)->assertUnprocessable()->assertJsonValidationErrors($fields);
+        $this->getJson(self::ENDPOINT.'/export'.$query)->assertUnprocessable()->assertJsonValidationErrors($fields);
     }
 
     public function test_unauthenticated_request_returns_401(): void
     {
         $this->getJson(self::ENDPOINT.self::PERIOD)->assertUnauthorized();
+        $this->getJson(self::ENDPOINT.'/export'.self::PERIOD)->assertUnauthorized();
     }
 
     #[TestWith(['inventory_administrator'])]
@@ -197,6 +240,7 @@ class ProfitAndLossReportTest extends TestCase
         $this->actingAs(User::factory()->create(['role' => $role]));
 
         $this->getJson(self::ENDPOINT.self::PERIOD)->assertForbidden();
+        $this->getJson(self::ENDPOINT.'/export'.self::PERIOD)->assertForbidden();
     }
 
     /** @param array<string, mixed> $overrides */
