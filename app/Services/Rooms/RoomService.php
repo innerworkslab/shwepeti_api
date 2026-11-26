@@ -54,17 +54,23 @@ class RoomService
     public function save(array $data, ?User $actor = null): RoomResource
     {
         return DB::transaction(function () use ($data, $actor): RoomResource {
+            $room = isset($data['id'])
+                ? Room::query()->lockForUpdate()->findOrFail($data['id'])
+                : new Room;
+
             $values = [
                 'name' => $data['name'],
                 'room_category_id' => $data['room_category_id'],
                 'price' => $data['price'],
-                'status' => $data['status'] ?? RoomStatusEnum::Available->value,
             ];
 
-            if ($actor) {
-                $values[filled($data['id'] ?? null) ? 'updated_by' : 'created_by'] = $actor->id;
+            if (isset($data['status']) || ! $room->exists) {
+                $values['status'] = $data['status'] ?? RoomStatusEnum::Available->value;
             }
-            $room = Room::query()->updateOrCreate(['id' => $data['id'] ?? null], $values);
+            if ($actor) {
+                $values[$room->exists ? 'updated_by' : 'created_by'] = $actor->id;
+            }
+            $room->fill($values)->save();
 
             $bedTypes = collect($data['room_beds'])->pluck('bed_type')->all();
             $room->beds()->whereNotIn('bed_type', $bedTypes)->delete();

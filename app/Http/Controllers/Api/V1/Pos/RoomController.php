@@ -5,9 +5,13 @@ namespace App\Http\Controllers\Api\V1\Pos;
 use App\Enums\BookingStatusEnum;
 use App\Enums\RoomStatusEnum;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Pos\Rooms\DailyRoomBoardRequest;
 use App\Http\Requests\Pos\Rooms\ListRoomRequest;
+use App\Http\Requests\Rooms\SaveRoomRequest;
+use App\Http\Requests\Rooms\SaveRoomStatusRequest;
 use App\Http\Resources\Pos\Rooms\PosRoomResource;
 use App\Models\Room;
+use App\Services\Rooms\DailyRoomBoardService;
 use App\Services\Rooms\RoomService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -23,6 +27,25 @@ class RoomController extends Controller
         return ApiResponse::resource(
             'Rooms retrieved successfully.',
             PosRoomResource::collection($rooms),
+        );
+    }
+
+    public function dailyBoard(DailyRoomBoardRequest $request, DailyRoomBoardService $board): JsonResponse
+    {
+        return ApiResponse::success(
+            'Daily room board retrieved successfully.',
+            $board->get($request->validated()),
+        );
+    }
+
+    public function store(SaveRoomRequest $request): JsonResponse
+    {
+        $room = $this->roomService->save($request->validated(), $request->user());
+
+        return ApiResponse::resource(
+            'Room saved successfully.',
+            $room,
+            status: filled($request->validated('id')) ? 200 : 201,
         );
     }
 
@@ -44,6 +67,7 @@ class RoomController extends Controller
             'Room retrieved successfully.',
             PosRoomResource::make($room->load([
                 'roomCategory',
+                'beds',
                 'bookings.foodOrders',
                 'bookings.serviceOrders',
                 'bookings' => fn ($query) => $query
@@ -51,5 +75,12 @@ class RoomController extends Controller
                     ->orderBy('expected_check_in_at', 'asc'),
             ])),
         );
+    }
+
+    public function status(SaveRoomStatusRequest $request, Room $room): JsonResponse
+    {
+        $room = $this->roomService->updateStatus($room, $request->validated('status'), $request->user());
+
+        return ApiResponse::resource('Room status updated successfully.', $room);
     }
 }

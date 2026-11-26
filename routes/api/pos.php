@@ -21,9 +21,12 @@ Route::prefix('v1/pos')->name('pos.')->group(function (): void {
         Route::get('me', [AuthController::class, 'me']);
 
         Route::get('rooms/available', [RoomController::class, 'available'])->middleware('feature:rooms.view');
-        Route::apiResource('rooms', RoomController::class)->only(['index', 'show'])
+        Route::get('rooms/daily-board', [RoomController::class, 'dailyBoard'])->middleware('feature:rooms.view')->name('rooms.daily-board');
+        Route::apiResource('rooms', RoomController::class)->only(['index', 'store', 'show'])
             ->middlewareFor('index', 'feature:rooms.view')
+            ->middlewareFor('store', 'feature:rooms.create,rooms.update')
             ->middlewareFor('show', 'feature:rooms.view');
+        Route::post('rooms/{room}/status', [RoomController::class, 'status'])->middleware('feature:rooms.update_status');
         Route::apiResource('menus', MenuController::class)->only(['index'])
             ->middlewareFor('index', 'feature:menus.view');
         Route::apiResource('items', ItemController::class)->only(['index'])

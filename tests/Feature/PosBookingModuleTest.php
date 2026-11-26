@@ -8,12 +8,15 @@ use App\Enums\BookingStatusEnum;
 use App\Enums\BookingTypeEnum;
 use App\Enums\CashbookTransactionTypeEnum;
 use App\Enums\CashbookTypeEnum;
+use App\Enums\FoodOrderStatusEnum;
 use App\Enums\PaymentMethodEnum;
+use App\Enums\RoomBedTypeEnum;
 use App\Enums\RoomStatusEnum;
 use App\Enums\UserPortalAccessEnum;
 use App\Enums\UserRoleEnum;
 use App\Models\Booking;
 use App\Models\Cashbook;
+use App\Models\FoodOrder;
 use App\Models\Room;
 use App\Models\RoomCategory;
 use App\Models\User;
@@ -44,6 +47,88 @@ class PosBookingModuleTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.0.name', 'Room 101')
             ->assertJsonPath('data.0.status', RoomStatusEnum::Available->value);
+    }
+
+    public function test_it_creates_a_pos_room_with_beds(): void
+    {
+        $category = RoomCategory::query()->create(['name' => 'Suite', 'is_active' => true]);
+        $headers = $this->posAuthHeaders(['rooms.create']);
+
+        $response = $this->withHeaders($headers)->postJson('/api/v1/pos/rooms', [
+            'name' => 'Room 301',
+            'room_category_id' => $category->id,
+            'price' => 150,
+            'room_beds' => [['bed_type' => RoomBedTypeEnum::KingBed->value, 'qty' => 1]],
+        ]);
+
+        $response->assertCreated()
+            ->assertJsonPath('data.name', 'Room 301')
+            ->assertJsonPath('data.status', RoomStatusEnum::Available->value)
+            ->assertJsonPath('data.room_beds.0.bed_type', RoomBedTypeEnum::KingBed->value);
+        $this->assertDatabaseHas('room_beds', [
+            'room_id' => $response->json('data.id'),
+            'bed_type' => RoomBedTypeEnum::KingBed->value,
+            'qty' => 1,
+        ]);
+    }
+
+    public function test_it_updates_pos_room_details_and_preserves_availability_status(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Occupied->value]);
+        $headers = $this->posAuthHeaders(['rooms.update', 'rooms.view']);
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/rooms', [
+            'id' => $room->id,
+            'name' => $room->name,
+            'room_category_id' => $room->room_category_id,
+            'price' => 175,
+            'status' => RoomStatusEnum::Available->value,
+            'room_beds' => [['bed_type' => RoomBedTypeEnum::QueenBed->value, 'qty' => 2]],
+        ])->assertOk()->assertJsonPath('data.id', $room->id);
+
+        $this->withHeaders($headers)->getJson("/api/v1/pos/rooms/{$room->id}")
+            ->assertOk()
+            ->assertJsonPath('data.status', RoomStatusEnum::Occupied->value)
+            ->assertJsonPath('data.room_beds.0.qty', 2);
+        $this->assertDatabaseHas('rooms', ['id' => $room->id, 'price' => 175]);
+    }
+
+    public function test_it_updates_pos_room_status_with_status_permission(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Dirty->value]);
+        $headers = $this->posAuthHeaders(['rooms.update_status']);
+
+        $this->withHeaders($headers)->postJson("/api/v1/pos/rooms/{$room->id}/status", [
+            'status' => RoomStatusEnum::Cleaning->value,
+        ])->assertOk()->assertJsonPath('data.status', RoomStatusEnum::Cleaning->value);
+
+        $this->assertDatabaseHas('rooms', ['id' => $room->id, 'status' => RoomStatusEnum::Cleaning->value]);
+    }
+
+    public function test_it_returns_403_for_a_pos_room_edit_with_only_create_permission(): void
+    {
+        $room = $this->createAvailableRoom();
+
+        $this->withHeaders($this->posAuthHeaders(['rooms.create']))
+            ->postJson('/api/v1/pos/rooms', ['id' => $room->id])
+            ->assertForbidden();
+    }
+
+    public function test_it_returns_422_for_a_deleted_pos_room_id(): void
+    {
+        $room = $this->createAvailableRoom();
+        $room->delete();
+
+        $this->withHeaders($this->posAuthHeaders(['rooms.update']))
+            ->postJson('/api/v1/pos/rooms', [
+                'id' => $room->id,
+                'name' => $room->name,
+                'room_category_id' => $room->room_category_id,
+                'price' => 100,
+                'room_beds' => [['bed_type' => RoomBedTypeEnum::SingleBed->value, 'qty' => 1]],
+            ])->assertUnprocessable()->assertJsonValidationErrors('id');
+
+        $this->assertSoftDeleted($room);
     }
 
     public function test_it_lists_pos_rooms_with_bookings_filtered_by_date(): void
@@ -94,6 +179,139 @@ class PosBookingModuleTest extends TestCase
             ->assertJsonPath('data.0.bookings.0.id', $matchingBooking->id)
             ->assertJsonPath('data.0.bookings.0.guest_name', 'Date Filter Guest')
             ->assertJsonMissing(['guest_name' => 'Other Date Guest']);
+    }
+
+    public function test_it_returns_todays_room_board_with_live_statuses_and_floor_totals(): void
+    {
+        $this->travelTo(now()->setDate(2026, 11, 21)->setTime(15, 0));
+        $occupied = $this->createAvailableRoom(['name' => 'Room 301']);
+        $cleaning = $this->createAvailableRoom(['name' => 'Room 302', 'status' => RoomStatusEnum::Cleaning]);
+        $reserved = $this->createAvailableRoom(['name' => 'Room 202']);
+        $this->createAvailableRoom(['name' => '001']);
+        $this->createAvailableRoom(['name' => 'Garden Suite']);
+        $deleted = $this->createAvailableRoom(['name' => 'Room 601']);
+        $deleted->delete();
+
+        $stay = $this->createBoardBooking($occupied, [
+            'guest_name' => 'Overdue Guest',
+            'status' => BookingStatusEnum::CheckedIn,
+            'expected_check_in_at' => '2026-11-19 14:00:00',
+            'expected_check_out_at' => '2026-11-20 12:00:00',
+            'checked_in_at' => '2026-11-19 14:00:00',
+            'paid_amount' => 40,
+        ]);
+        $this->createBoardBooking($occupied, ['guest_name' => 'Next Guest']);
+        $this->createBoardBooking($reserved);
+        $this->createBoardBooking($cleaning, [
+            'status' => BookingStatusEnum::CheckedOut,
+            'checked_in_at' => '2026-11-20 14:00:00',
+            'checked_out_at' => '2026-11-21 10:00:00',
+        ]);
+        foreach ([FoodOrderStatusEnum::Served, FoodOrderStatusEnum::Cancelled] as $status) {
+            FoodOrder::query()->create([
+                'order_no' => "BOARD-{$status->value}",
+                'booking_id' => $stay->id,
+                'room_id' => $occupied->id,
+                'status' => $status,
+                'subtotal' => 20,
+                'total_amount' => 20,
+            ]);
+        }
+
+        $this->withHeaders($this->posAuthHeaders(['rooms.view']))
+            ->getJson('/api/v1/pos/rooms/daily-board')
+            ->assertOk()
+            ->assertJsonPath('meta.date', '2026-11-21')
+            ->assertJsonPath('meta.summary.total_count', 5)
+            ->assertJsonPath('meta.summary.occupied_count', 1)
+            ->assertJsonPath('meta.summary.available_count', 2)
+            ->assertJsonPath('meta.summary.reserved_count', 1)
+            ->assertJsonPath('meta.summary.housekeeping_count', 1)
+            ->assertJsonPath('meta.summary.occupancy_percentage', 20)
+            ->assertJsonPath('data.0.floor', 3)
+            ->assertJsonPath('data.0.summary.occupancy_percentage', 50)
+            ->assertJsonPath('data.0.rooms.0.status', 'occupied')
+            ->assertJsonPath('data.0.rooms.0.current_booking.id', $stay->id)
+            ->assertJsonPath('data.0.rooms.0.current_booking.balance_amount', '80.00')
+            ->assertJsonCount(2, 'data.0.rooms.0.bookings')
+            ->assertJsonPath('data.0.rooms.1.status', 'cleaning')
+            ->assertJsonPath('data.0.rooms.1.bookings.0.status', 'checked_out')
+            ->assertJsonPath('data.1.floor', 2)
+            ->assertJsonPath('data.2.floor', 0)
+            ->assertJsonPath('data.3.floor', null);
+    }
+
+    public function test_it_filters_room_board_cards_using_bookings_for_the_selected_date(): void
+    {
+        $this->travelTo(now()->setDate(2026, 11, 19));
+        $room = $this->createAvailableRoom(['name' => 'Room 001', 'status' => RoomStatusEnum::Reserved]);
+        $this->createAvailableRoom(['name' => 'Room 101', 'room_category_id' => $room->room_category_id]);
+        $this->createAvailableRoom(['name' => 'Room 102', 'status' => RoomStatusEnum::Maintenance]);
+        $matching = $this->createBoardBooking($room, ['guest_name' => 'Board Guest', 'guest_phone' => '09981234']);
+        $this->createBoardBooking($room, [
+            'guest_name' => 'Earlier Guest',
+            'expected_check_in_at' => '2026-11-20 14:00:00',
+            'expected_check_out_at' => '2026-11-21 00:00:00',
+        ]);
+        $this->createBoardBooking($room, ['guest_name' => 'Cancelled Guest', 'status' => BookingStatusEnum::Cancelled]);
+        $this->withHeaders($this->posAuthHeaders());
+        $path = '/api/v1/pos/rooms/daily-board';
+
+        foreach (['board+guest', '981234', '001'] as $search) {
+            $this->getJson("{$path}?date=2026-11-21&floor=0&status=reserved&room_category_id={$room->room_category_id}&search={$search}")
+                ->assertOk()
+                ->assertJsonPath('meta.summary.total_count', 3)
+                ->assertJsonCount(1, 'data')
+                ->assertJsonCount(1, 'data.0.rooms')
+                ->assertJsonPath('data.0.rooms.0.current_booking.id', $matching->id)
+                ->assertJsonCount(1, 'data.0.rooms.0.bookings');
+        }
+
+        $this->getJson("{$path}?date=2026-11-22&status=reserved")
+            ->assertOk()
+            ->assertJsonPath('meta.summary.available_count', 2)
+            ->assertJsonPath('meta.summary.maintenance_count', 1)
+            ->assertJsonPath('data', []);
+    }
+
+    public function test_it_uses_actual_stay_dates_for_the_past_room_board(): void
+    {
+        $this->travelTo(now()->setDate(2026, 11, 25));
+        $room = $this->createAvailableRoom(['name' => 'Room 201', 'status' => RoomStatusEnum::Cleaning]);
+        $booking = $this->createBoardBooking($room, [
+            'status' => BookingStatusEnum::CheckedOut,
+            'expected_check_out_at' => '2026-11-24 12:00:00',
+            'checked_in_at' => '2026-11-22 14:00:00',
+            'checked_out_at' => '2026-11-23 12:00:00',
+        ]);
+        $this->withHeaders($this->posAuthHeaders());
+        $path = '/api/v1/pos/rooms/daily-board';
+
+        $this->getJson("{$path}?date=2026-11-23")
+            ->assertOk()
+            ->assertJsonPath('meta.summary.occupied_count', 1)
+            ->assertJsonPath('data.0.rooms.0.current_booking.id', $booking->id);
+
+        $this->getJson("{$path}?date=2026-11-24")
+            ->assertOk()
+            ->assertJsonPath('meta.summary.available_count', 1)
+            ->assertJsonPath('data.0.rooms.0.bookings', []);
+    }
+
+    public function test_it_returns_422_for_invalid_room_board_filters(): void
+    {
+        $this->withHeaders($this->posAuthHeaders())
+            ->getJson('/api/v1/pos/rooms/daily-board?date=2026-02-30&floor=-1&status=unknown&room_category_id=99999')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['date', 'floor', 'status', 'room_category_id']);
+    }
+
+    public function test_it_requires_pos_room_view_access_for_the_room_board(): void
+    {
+        $path = '/api/v1/pos/rooms/daily-board';
+
+        $this->getJson($path)->assertUnauthorized();
+        $this->withHeaders($this->posAuthHeaders(['rooms.update_status']))->getJson($path)->assertForbidden();
     }
 
     #[TestWith(['reserved', 'confirmed', '#3b82f6'])]
@@ -947,6 +1165,26 @@ class PosBookingModuleTest extends TestCase
         ], $overrides));
     }
 
+    /**
+     * @param  array<string, mixed>  $overrides
+     */
+    private function createBoardBooking(Room $room, array $overrides = []): Booking
+    {
+        return Booking::query()->create(array_merge([
+            'booking_no' => fake()->unique()->bothify('BK-###??'),
+            'room_id' => $room->id,
+            'booking_type' => BookingTypeEnum::Reservation,
+            'charge_type' => BookingChargeTypeEnum::Day,
+            'guest_name' => 'Board Guest',
+            'expected_check_in_at' => '2026-11-21 14:00:00',
+            'expected_check_out_at' => '2026-11-21 18:00:00',
+            'status' => BookingStatusEnum::Reserved,
+            'room_rate' => 100,
+            'subtotal' => 100,
+            'total_amount' => 100,
+        ], $overrides));
+    }
+
     private function createCashbook(): Cashbook
     {
         return Cashbook::query()->create([
@@ -960,11 +1198,12 @@ class PosBookingModuleTest extends TestCase
     }
 
     /**
+     * @param  list<string>|null  $permissions
      * @return array<string, string>
      */
-    private function posAuthHeaders(): array
+    private function posAuthHeaders(?array $permissions = null): array
     {
-        $user = User::factory()->withPermissions()->create([
+        $user = User::factory()->withPermissions($permissions)->create([
             'email' => fake()->unique()->safeEmail(),
             'password' => 'password',
             'role' => UserRoleEnum::RestaurantAdministrator->value,

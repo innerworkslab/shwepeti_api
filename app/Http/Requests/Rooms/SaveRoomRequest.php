@@ -20,13 +20,13 @@ class SaveRoomRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'id' => ['nullable', 'integer', 'exists:rooms,id'],
+            'id' => ['nullable', 'integer', Rule::exists('rooms', 'id')->withoutTrashed()],
             'name' => [
                 'required',
                 'string',
                 'max:255',
                 Rule::unique('rooms', 'name')
-                    ->ignore($this->input('id'))
+                    ->ignore($this->integer('id'))
                     ->whereNull('deleted_at'),
             ],
             'room_category_id' => [
