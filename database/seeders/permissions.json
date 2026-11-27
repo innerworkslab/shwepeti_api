@@ -428,6 +428,24 @@
     ]
   },
   {
+    "group": "opening_balances",
+    "label": "Opening Balances",
+    "permissions": [
+      {
+        "name": "opening_balances.view",
+        "label": "View"
+      },
+      {
+        "name": "opening_balances.create",
+        "label": "Create"
+      },
+      {
+        "name": "opening_balances.update_status",
+        "label": "Update status"
+      }
+    ]
+  },
+  {
     "group": "cashbook_transfers",
     "label": "Cashbook Transfers",
     "permissions": [

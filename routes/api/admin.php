@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\OpeningBalanceTypeEnum;
 use App\Http\Controllers\Api\V1\Admin\AssetCategoryController;
 use App\Http\Controllers\Api\V1\Admin\AuditLogController;
 use App\Http\Controllers\Api\V1\Admin\AuthController;
@@ -17,6 +18,7 @@ use App\Http\Controllers\Api\V1\Admin\ItemController;
 use App\Http\Controllers\Api\V1\Admin\ItemUnitConversionController;
 use App\Http\Controllers\Api\V1\Admin\MenuCategoryController;
 use App\Http\Controllers\Api\V1\Admin\MenuController;
+use App\Http\Controllers\Api\V1\Admin\OpeningBalanceController;
 use App\Http\Controllers\Api\V1\Admin\PermissionController;
 use App\Http\Controllers\Api\V1\Admin\ProfitAndLossReportController;
 use App\Http\Controllers\Api\V1\Admin\RoomCategoryController;
@@ -158,6 +160,22 @@ Route::prefix('v1/admin')->group(function (): void {
         Route::apiResource('audit-logs', AuditLogController::class)->only(['index', 'show'])
             ->middlewareFor('index', 'feature:audit_logs.view')
             ->middlewareFor('show', 'feature:audit_logs.view');
+        Route::prefix('opening-balances')->name('admin.opening-balances.')->group(function (): void {
+            foreach (['cashbooks' => OpeningBalanceTypeEnum::Cashbook, 'items' => OpeningBalanceTypeEnum::Item] as $path => $type) {
+                Route::get($path, [OpeningBalanceController::class, 'index'])
+                    ->defaults('openingBalanceType', $type->value)
+                    ->middleware('feature:opening_balances.view')
+                    ->name($path.'.index');
+                Route::post($path, [OpeningBalanceController::class, 'store'])
+                    ->defaults('openingBalanceType', $type->value)
+                    ->middleware('feature:opening_balances.create')
+                    ->name($path.'.store');
+                Route::post($path.'/status', [OpeningBalanceController::class, 'status'])
+                    ->defaults('openingBalanceType', $type->value)
+                    ->middleware('feature:opening_balances.update_status')
+                    ->name($path.'.status');
+            }
+        });
         Route::apiResource('cashbooks', CashbookController::class)->except(['update'])
             ->middlewareFor('index', 'feature:cashbooks.view')
             ->middlewareFor('show', 'feature:cashbooks.view')
