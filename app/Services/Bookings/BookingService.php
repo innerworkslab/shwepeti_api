@@ -311,7 +311,8 @@ class BookingService
     public function cancel(Booking $booking, ?User $actor = null): PosBookingResource
     {
         return DB::transaction(function () use ($booking, $actor): PosBookingResource {
-            $booking->load('room');
+            $room = Room::query()->lockForUpdate()->findOrFail($booking->room_id);
+            $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
 
             if ($booking->status !== BookingStatusEnum::Reserved) {
                 throw ValidationException::withMessages([
@@ -324,10 +325,25 @@ class BookingService
                 'updated_by' => $actor?->id,
             ]);
 
-            $booking->room->update([
-                'status' => RoomStatusEnum::Available,
-                'updated_by' => $actor?->id,
-            ]);
+            if ($room->status === RoomStatusEnum::Reserved) {
+                $activeStatuses = $room->bookings()
+                    ->whereIn('status', [BookingStatusEnum::Reserved, BookingStatusEnum::CheckedIn])
+                    ->distinct()
+                    ->pluck('status');
+
+                $roomStatus = match (true) {
+                    $activeStatuses->containsStrict(BookingStatusEnum::CheckedIn) => RoomStatusEnum::Occupied,
+                    $activeStatuses->containsStrict(BookingStatusEnum::Reserved) => RoomStatusEnum::Reserved,
+                    default => RoomStatusEnum::Available,
+                };
+
+                if ($roomStatus !== $room->status) {
+                    $room->update([
+                        'status' => $roomStatus,
+                        'updated_by' => $actor?->id,
+                    ]);
+                }
+            }
 
             return new PosBookingResource($booking->refresh()->load($this->detailRelations()));
         });

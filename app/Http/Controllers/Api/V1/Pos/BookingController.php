@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1\Pos;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Pos\Bookings\CancelBookingRequest;
 use App\Http\Requests\Pos\Bookings\CheckoutBookingRequest;
 use App\Http\Requests\Pos\Bookings\ListBookingRequest;
 use App\Http\Requests\Pos\Bookings\SaveBookingPaymentRequest;
@@ -74,6 +75,11 @@ class BookingController extends Controller
         $booking = $this->bookingService->addPartialPayment($booking, $request->validated(), $request->user());
 
         return ApiResponse::resource('Partial payment saved successfully.', $booking);
+    }
+
+    public function status(CancelBookingRequest $request): JsonResponse
+    {
+        return $this->cancel($request, Booking::query()->findOrFail($request->validated('id')));
     }
 
     public function cancel(Request $request, Booking $booking): JsonResponse

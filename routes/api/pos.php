@@ -56,6 +56,7 @@ Route::prefix('v1/pos')->name('pos.')->group(function (): void {
         Route::post('bookings/{booking}/check-in', [BookingController::class, 'checkIn'])->middleware('feature:bookings.check_in');
         Route::post('bookings/{booking}/checkout', [BookingController::class, 'checkoutWithPayment'])->middleware('feature:bookings.checkout');
         Route::post('bookings/{booking}/check-out', [BookingController::class, 'checkOut'])->middleware('feature:bookings.check_out');
+        Route::post('bookings/status', [BookingController::class, 'status'])->middleware('feature:bookings.cancel');
         Route::post('bookings/{booking}/cancel', [BookingController::class, 'cancel'])->middleware('feature:bookings.cancel');
 
         Route::apiResource('food-orders', FoodOrderController::class)->only(['index', 'store', 'show'])

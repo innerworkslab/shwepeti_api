@@ -20,6 +20,17 @@ class BookingDashboardService
         $startDate = Carbon::parse($filters['start_date'])->startOfDay();
         $endDate = Carbon::parse($filters['end_date'])->endOfDay();
         $dates = $this->dates($startDate, $endDate);
+        $status = $filters['status'] ?? null;
+        $showCancelled = $status === BookingStatusEnum::Cancelled->value;
+        $statuses = [
+            BookingStatusEnum::CheckedOut->value,
+            BookingStatusEnum::Reserved->value,
+            BookingStatusEnum::CheckedIn->value,
+        ];
+
+        if ($showCancelled) {
+            $statuses[] = BookingStatusEnum::Cancelled->value;
+        }
 
         $categories = RoomCategory::query()
             ->with(['rooms' => fn ($query) => $query->orderBy('name')])
@@ -37,12 +48,8 @@ class BookingDashboardService
             ->whereIn('room_id', $roomIds)
             ->where('expected_check_in_at', '<=', $endDate)
             ->where('expected_check_out_at', '>=', $startDate)
-            ->whereIn('status', [
-                BookingStatusEnum::CheckedOut->value,
-                BookingStatusEnum::Reserved->value,
-                BookingStatusEnum::CheckedIn->value,
-            ])
-            ->when($filters['status'] ?? null, fn ($query, string $status) => $query->where('status', $status))
+            ->whereIn('status', $statuses)
+            ->when($status !== null && ! $showCancelled, fn ($query) => $query->where('status', $status))
             ->orderBy('expected_check_in_at')
             ->get()
             ->groupBy('room_id');
@@ -55,7 +62,7 @@ class BookingDashboardService
                 'label' => $date->format('D d'),
             ])->values()->all(),
             'room_categories' => $categories
-                ->map(fn (RoomCategory $category) => $this->categoryPayload($category, $bookings, $dates))
+                ->map(fn (RoomCategory $category) => $this->categoryPayload($category, $bookings, $dates, $showCancelled))
                 ->values()
                 ->all(),
         ];
@@ -66,7 +73,7 @@ class BookingDashboardService
      * @param  Collection<int, Collection<int, Booking>>  $bookings
      * @return array<string, mixed>
      */
-    private function categoryPayload(RoomCategory $category, Collection $bookings, Collection $dates): array
+    private function categoryPayload(RoomCategory $category, Collection $bookings, Collection $dates, bool $showCancelled): array
     {
         $rooms = $category->rooms;
 
@@ -88,6 +95,7 @@ class BookingDashboardService
                 ->all(),
             'bookings' => $rooms
                 ->flatMap(fn ($room) => $bookings->get($room->id) ?? collect())
+                ->when($showCancelled, fn (Collection $bookings) => $bookings->where('status', BookingStatusEnum::Cancelled))
                 ->map(fn (Booking $booking) => $this->bookingPayload($booking))
                 ->values()
                 ->all(),
@@ -103,7 +111,8 @@ class BookingDashboardService
     {
         $bookedRoomCount = $rooms
             ->filter(fn ($room) => ($bookings->get($room->id) ?? collect())
-                ->contains(fn (Booking $booking) => $this->bookingOverlapsDate($booking, $date)))
+                ->contains(fn (Booking $booking) => $booking->status !== BookingStatusEnum::Cancelled
+                    && $this->bookingOverlapsDate($booking, $date)))
             ->count();
 
         $totalRoomCount = $rooms->count();
@@ -122,14 +131,18 @@ class BookingDashboardService
     private function bookingPayload(Booking $booking): array
     {
         return [
-            'bookingId'=>$booking->id,
+            'bookingId' => $booking->id,
             'roomId' => (string) $booking->room_id,
             'guestName' => $booking->guest_name,
             'start_date_time' => $booking->expected_check_in_at?->format('Y-m-d H:i'),
             'end_date_time' => $booking->expected_check_out_at?->format('Y-m-d H:i'),
-            'status' => $booking->status ,
+            'status' => $booking->status,
             'totalGuests' => $booking->guest_count,
-            'colorCode' => $booking->status === BookingStatusEnum::CheckedIn ? '#10b981' : '#3b82f6',
+            'colorCode' => match ($booking->status) {
+                BookingStatusEnum::CheckedIn => '#10b981',
+                BookingStatusEnum::Cancelled => '#6b7280',
+                default => '#3b82f6',
+            },
         ];
     }
 

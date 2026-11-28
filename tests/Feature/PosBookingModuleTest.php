@@ -379,6 +379,34 @@ class PosBookingModuleTest extends TestCase
             ->assertJsonPath('data.room_categories.1.bookings', []);
     }
 
+    public function test_it_lists_cancelled_bookings_on_the_dashboard_without_counting_them_as_booked(): void
+    {
+        $room = $this->createAvailableRoom();
+        $cancelled = $this->createBoardBooking($room, ['status' => BookingStatusEnum::Cancelled]);
+        $reservedRoom = Room::query()->create([
+            'name' => 'Reserved Room',
+            'room_category_id' => $room->room_category_id,
+            'price' => 100,
+            'status' => RoomStatusEnum::Reserved,
+        ]);
+        $reserved = $this->createBoardBooking($reservedRoom);
+        $dashboardPath = '/api/v1/pos/booking-dashboard?start_date=2026-11-21&end_date=2026-11-21';
+        $headers = $this->posAuthHeaders(['booking_dashboard.view']);
+
+        $this->withHeaders($headers)->getJson($dashboardPath.'&status=cancelled')
+            ->assertOk()
+            ->assertJsonCount(1, 'data.room_categories.0.bookings')
+            ->assertJsonPath('data.room_categories.0.bookings.0.bookingId', $cancelled->id)
+            ->assertJsonPath('data.room_categories.0.bookings.0.status', BookingStatusEnum::Cancelled->value)
+            ->assertJsonPath('data.room_categories.0.availability.0.booked_count', 1)
+            ->assertJsonPath('data.room_categories.0.availability.0.available_count', 1);
+
+        $this->withHeaders($headers)->getJson($dashboardPath)
+            ->assertOk()
+            ->assertJsonCount(1, 'data.room_categories.0.bookings')
+            ->assertJsonPath('data.room_categories.0.bookings.0.bookingId', $reserved->id);
+    }
+
     public function test_it_accepts_per_page_as_camel_case_for_pos_booking_lists(): void
     {
         $room = $this->createAvailableRoom();
@@ -710,6 +738,143 @@ class PosBookingModuleTest extends TestCase
             ])
             ->assertUnprocessable()
             ->assertJsonPath('success', false);
+    }
+
+    public function test_it_cancels_a_reservation_and_releases_the_room_for_the_same_dates(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]);
+        $booking = $this->createBoardBooking($room);
+        $headers = $this->posAuthHeaders(['bookings.cancel', 'bookings.create']);
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings/status', [
+            'id' => $booking->id,
+            'status' => BookingStatusEnum::Cancelled->value,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.id', $booking->id)
+            ->assertJsonPath('data.status', BookingStatusEnum::Cancelled->value)
+            ->assertJsonPath('data.room.status', RoomStatusEnum::Available->value);
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => BookingStatusEnum::Cancelled->value,
+        ]);
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', [
+            'room_id' => $room->id,
+            'guest_name' => 'Replacement Guest',
+            'expected_check_in_at' => '2026-11-21 14:00:00',
+            'expected_check_out_at' => '2026-11-21 18:00:00',
+        ])->assertCreated();
+    }
+
+    #[TestWith([[], ['id', 'status']])]
+    #[TestWith([['id' => 'invalid', 'status' => 'checked_in'], ['id', 'status']])]
+    #[TestWith([['id' => 0, 'status' => 'cancelled'], ['id']])]
+    public function test_it_returns_422_for_an_invalid_booking_cancellation_payload(array $payload, array $errors): void
+    {
+        $this->withHeaders($this->posAuthHeaders(['bookings.cancel']))
+            ->postJson('/api/v1/pos/bookings/status', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors($errors);
+    }
+
+    public function test_it_returns_404_for_a_missing_booking_in_the_cancellation_payload(): void
+    {
+        $this->withHeaders($this->posAuthHeaders(['bookings.cancel']))
+            ->postJson('/api/v1/pos/bookings/status', [
+                'id' => 1,
+                'status' => BookingStatusEnum::Cancelled->value,
+            ])
+            ->assertNotFound();
+    }
+
+    public function test_it_returns_403_for_a_booking_cancellation_payload_without_cancel_permission(): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom());
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.view']))
+            ->postJson('/api/v1/pos/bookings/status', [
+                'id' => $booking->id,
+                'status' => BookingStatusEnum::Cancelled->value,
+            ])
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => BookingStatusEnum::Reserved->value,
+        ]);
+    }
+
+    public function test_booking_status_endpoint_returns_422_when_cancelling_a_checked_in_booking(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Occupied]);
+        $booking = $this->createBoardBooking($room, ['status' => BookingStatusEnum::CheckedIn]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.cancel']))
+            ->postJson('/api/v1/pos/bookings/status', [
+                'id' => $booking->id,
+                'status' => BookingStatusEnum::Cancelled->value,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['booking' => 'Only reserved bookings can be cancelled.']);
+
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'status' => BookingStatusEnum::CheckedIn->value,
+        ]);
+        $this->assertDatabaseHas('rooms', [
+            'id' => $room->id,
+            'status' => RoomStatusEnum::Occupied->value,
+        ]);
+    }
+
+    #[TestWith([BookingStatusEnum::Reserved, RoomStatusEnum::Reserved])]
+    #[TestWith([BookingStatusEnum::CheckedIn, RoomStatusEnum::Occupied])]
+    public function test_it_keeps_the_room_assigned_to_another_active_booking_on_cancellation(
+        BookingStatusEnum $otherBookingStatus,
+        RoomStatusEnum $expectedRoomStatus,
+    ): void {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]);
+        $booking = $this->createBoardBooking($room);
+        $this->createBoardBooking($room, [
+            'status' => $otherBookingStatus,
+            'expected_check_in_at' => '2026-11-20 14:00:00',
+            'expected_check_out_at' => '2026-11-20 18:00:00',
+        ]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.cancel']))
+            ->postJson("/api/v1/pos/bookings/{$booking->id}/cancel")
+            ->assertOk()
+            ->assertJsonPath('data.status', BookingStatusEnum::Cancelled->value)
+            ->assertJsonPath('data.room.status', $expectedRoomStatus->value);
+    }
+
+    public function test_it_keeps_a_room_under_maintenance_on_cancellation(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Maintenance]);
+        $booking = $this->createBoardBooking($room);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.cancel']))
+            ->postJson("/api/v1/pos/bookings/{$booking->id}/cancel")
+            ->assertOk()
+            ->assertJsonPath('data.status', BookingStatusEnum::Cancelled->value)
+            ->assertJsonPath('data.room.status', RoomStatusEnum::Maintenance->value);
+    }
+
+    #[TestWith([BookingStatusEnum::CheckedIn])]
+    #[TestWith([BookingStatusEnum::CheckedOut])]
+    #[TestWith([BookingStatusEnum::Cancelled])]
+    public function test_it_returns_422_when_cancelling_a_booking_that_is_not_reserved(BookingStatusEnum $status): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom(), ['status' => $status]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.cancel']))
+            ->postJson("/api/v1/pos/bookings/{$booking->id}/cancel")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['booking' => 'Only reserved bookings can be cancelled.']);
+
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => $status->value]);
     }
 
     public function test_it_blocks_check_in_until_the_previous_room_booking_is_checked_out(): void
