@@ -41,6 +41,7 @@ use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
     'total_amount',
     'paid_amount',
     'balance_amount',
+    'balance_adjustment_amount',
     'note',
     'created_by',
     'updated_by',
@@ -75,6 +76,7 @@ class Booking extends Model implements AuditableContract
             'total_amount' => 'decimal:2',
             'paid_amount' => 'decimal:2',
             'balance_amount' => 'decimal:2',
+            'balance_adjustment_amount' => 'decimal:2',
         ];
     }
 

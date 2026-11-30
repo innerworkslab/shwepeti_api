@@ -50,7 +50,7 @@ Route::prefix('v1/pos')->name('pos.')->group(function (): void {
         Route::get('booking-dashboard', [BookingDashboardController::class, 'index'])->middleware('feature:booking_dashboard.view');
         Route::apiResource('bookings', BookingController::class)->only(['index', 'store', 'show'])
             ->middlewareFor('index', 'feature:bookings.view')
-            ->middlewareFor('store', 'feature:bookings.create')
+            ->middlewareFor('store', 'feature:bookings.create,bookings.update')
             ->middlewareFor('show', 'feature:bookings.view');
         Route::post('bookings/{booking}/payments', [BookingController::class, 'partialPayment'])->middleware('feature:bookings.record_payment');
         Route::post('bookings/{booking}/check-in', [BookingController::class, 'checkIn'])->middleware('feature:bookings.check_in');

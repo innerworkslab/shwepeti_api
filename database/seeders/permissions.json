@@ -602,6 +602,10 @@
         "label": "Create"
       },
       {
+        "name": "bookings.update",
+        "label": "Update amount"
+      },
+      {
         "name": "bookings.record_payment",
         "label": "Record payment"
       },

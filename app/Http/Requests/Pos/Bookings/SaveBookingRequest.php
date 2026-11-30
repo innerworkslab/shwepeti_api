@@ -20,6 +20,15 @@ class SaveBookingRequest extends FormRequest
      */
     public function rules(): array
     {
+        if ($this->has('id')) {
+            return [
+                'id' => ['required', 'integer', 'min:1'],
+                'room_id' => ['sometimes', 'required', 'integer', 'prohibits:balance_amount', Rule::exists('rooms', 'id')->whereNull('deleted_at')],
+                'reason' => [Rule::prohibitedIf(! $this->has('room_id')), 'nullable', 'string', 'max:1000'],
+                'balance_amount' => ['sometimes', 'required', 'numeric', 'between:0,9999999999999999.99', 'decimal:0,2'],
+            ];
+        }
+
         return [
             'room_id' => ['required', Rule::exists('rooms', 'id')->whereNull('deleted_at')],
             'booking_type' => ['sometimes', Rule::in(BookingTypeEnum::values())],
@@ -50,6 +59,10 @@ class SaveBookingRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        if ($this->has('id')) {
+            return;
+        }
+
         $this->merge([
             'charge_type' => $this->input('charge_type', BookingChargeTypeEnum::Day->value),
         ]);

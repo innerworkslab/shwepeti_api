@@ -40,6 +40,16 @@ class BookingService
         return $query->paginate((int) ($filters['per_page'] ?? 15));
     }
 
+    public function detail(Booking $booking): PosBookingResource
+    {
+        $history = DB::table('booking_room_changes')
+            ->where('booking_id', $booking->id)
+            ->orderBy('id')
+            ->get();
+
+        return PosBookingResource::make($booking->load($this->detailRelations()))->withRoomChanges($history);
+    }
+
     public function create(array $data, ?User $actor = null): PosBookingResource
     {
         return DB::transaction(function () use ($data, $actor): PosBookingResource {
@@ -67,14 +77,14 @@ class BookingService
             $this->ensureRoomCanAcceptBooking($room);
             $this->ensureRoomHasNoBookingOverlap($room, $expectedCheckInAt, $expectedCheckOutAt);
 
-            $nights = max(1, (int) ceil($expectedCheckInAt->diffInDays($expectedCheckOutAt)));
+            $nights = $this->billableNights($expectedCheckInAt, $expectedCheckOutAt);
             $roomRate = (float) $room->price;
             $sessionRate = isset($data['session_rate']) ? (float) $data['session_rate'] : null;
             $subtotal = $chargeType === BookingChargeTypeEnum::Session->value ? (float) $sessionRate : $roomRate * $nights;
             $discountAmount = (float) ($data['discount_amount'] ?? 0);
             $taxAmount = (float) ($data['tax_amount'] ?? 0);
             $serviceChargeAmount = (float) ($data['service_charge_amount'] ?? 0);
-            $totalAmount = max(0, $subtotal - $discountAmount + $taxAmount + $serviceChargeAmount);
+            $totalAmount = $this->roomTotal($subtotal, $discountAmount, $taxAmount, $serviceChargeAmount);
             $depositAmount = (float) data_get($data, 'deposit.amount', 0);
             $paidAmount = min($depositAmount, $totalAmount);
             $balanceAmount = max(0, $totalAmount - $paidAmount);
@@ -139,13 +149,125 @@ class BookingService
             ]);
 
             return new PosBookingResource($booking->refresh()->load($this->detailRelations()));
+        }, attempts: 3);
+    }
+
+    public function updateAmount(int $bookingId, ?float $requestedBalanceAmount, ?User $actor = null): PosBookingResource
+    {
+        return DB::transaction(function () use ($bookingId, $requestedBalanceAmount, $actor): PosBookingResource {
+            $booking = Booking::query()->lockForUpdate()->findOrFail($bookingId);
+
+            if (! in_array($booking->status, [BookingStatusEnum::Reserved, BookingStatusEnum::CheckedIn], true)) {
+                throw ValidationException::withMessages([
+                    'id' => ['Only reserved or checked-in bookings can have their amounts updated.'],
+                ]);
+            }
+
+            $booking->load($this->detailRelations());
+            $baseRoomTotal = $this->baseRoomTotal($booking);
+
+            if ($requestedBalanceAmount !== null) {
+                $adjustedRoomTotal = round($requestedBalanceAmount + (float) $booking->paid_amount - $this->orderAmount($booking), 2);
+                $adjustmentAmount = round($adjustedRoomTotal - $baseRoomTotal, 2);
+
+                if (abs($adjustedRoomTotal) >= 1e16 || abs($adjustmentAmount) >= 1e16) {
+                    throw ValidationException::withMessages([
+                        'balance_amount' => ['The resulting booking adjustment exceeds the supported amount.'],
+                    ]);
+                }
+
+                $booking->balance_adjustment_amount = $adjustmentAmount;
+            }
+
+            $booking->total_amount = round($baseRoomTotal + (float) $booking->balance_adjustment_amount, 2);
+            $booking->update([
+                'balance_amount' => $this->balanceAmount($booking),
+                'updated_by' => $actor?->id,
+            ]);
+
+            return new PosBookingResource($booking);
         });
+    }
+
+    public function changeRoom(int $bookingId, int $roomId, ?string $reason, ?User $actor = null): PosBookingResource
+    {
+        return DB::transaction(function () use ($bookingId, $roomId, $reason, $actor): PosBookingResource {
+            $booking = Booking::query()->lockForUpdate()->findOrFail($bookingId);
+
+            if (! in_array($booking->status, [BookingStatusEnum::Reserved, BookingStatusEnum::CheckedIn], true)) {
+                throw ValidationException::withMessages([
+                    'id' => ['Only reserved or checked-in bookings can change rooms.'],
+                ]);
+            }
+
+            $sourceRoomId = (int) $booking->room_id;
+            if ($sourceRoomId === $roomId) {
+                return $this->detail($booking);
+            }
+
+            $rooms = Room::query()->whereIn('id', [$sourceRoomId, $roomId])
+                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $sourceRoom = $rooms->get($sourceRoomId);
+            $destinationRoom = $rooms->get($roomId);
+
+            if ($destinationRoom === null || ! in_array($destinationRoom->status, [RoomStatusEnum::Available, RoomStatusEnum::Reserved], true)) {
+                throw ValidationException::withMessages([
+                    'room_id' => ['This room is not available for booking.'],
+                ]);
+            }
+
+            $changedAt = now();
+            $checkedIn = $booking->status === BookingStatusEnum::CheckedIn;
+            $this->ensureRoomHasNoCheckedInBooking($destinationRoom);
+            $this->ensureRoomHasNoBookingOverlap(
+                $destinationRoom,
+                $checkedIn ? $changedAt : $booking->expected_check_in_at,
+                $checkedIn ? $booking->expected_check_out_at->max($changedAt->copy()->addSecond()) : $booking->expected_check_out_at,
+            );
+
+            $previousRate = $booking->room_rate;
+            $previousSubtotal = $booking->subtotal;
+            $booking->subtotal = $this->subtotalAfterRoomChange($booking, $destinationRoom, $changedAt);
+            $booking->room_rate = $destinationRoom->price;
+            $booking->total_amount = round($this->baseRoomTotal($booking) + (float) $booking->balance_adjustment_amount, 2);
+            $booking->update([
+                'room_id' => $destinationRoom->id,
+                'balance_amount' => $this->balanceAmount($booking),
+                'updated_by' => $actor?->id,
+            ]);
+
+            if ($checkedIn) {
+                $this->moveOpenOrders($booking, $destinationRoom, $actor);
+                $sourceRoom?->update(['status' => RoomStatusEnum::Dirty, 'updated_by' => $actor?->id]);
+            } elseif ($sourceRoom !== null) {
+                $this->releaseRoomReservation($sourceRoom, $actor);
+            }
+
+            $destinationRoom->update([
+                'status' => $checkedIn ? RoomStatusEnum::Occupied : RoomStatusEnum::Reserved,
+                'updated_by' => $actor?->id,
+            ]);
+
+            DB::table('booking_room_changes')->insert([
+                'booking_id' => $booking->id,
+                'from_room_id' => $sourceRoomId,
+                'to_room_id' => $destinationRoom->id,
+                'changed_at' => $changedAt,
+                'changed_by' => $actor?->id,
+                'from_room_rate' => $previousRate,
+                'to_room_rate' => $booking->room_rate,
+                'subtotal_before' => $previousSubtotal,
+                'subtotal_after' => $booking->subtotal,
+                'reason' => $reason,
+            ]);
+
+            return $this->detail($booking);
+        }, attempts: 3);
     }
 
     public function checkIn(Booking $booking, ?User $actor = null): PosBookingResource
     {
         return DB::transaction(function () use ($booking, $actor): PosBookingResource {
-            $room = Room::query()->lockForUpdate()->findOrFail($booking->room_id);
             $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
 
             if ($booking->status !== BookingStatusEnum::Reserved) {
@@ -154,6 +276,7 @@ class BookingService
                 ]);
             }
 
+            $room = Room::query()->lockForUpdate()->findOrFail($booking->room_id);
             $this->ensureRoomHasNoCheckedInBooking($room);
 
             $booking->update([
@@ -169,13 +292,13 @@ class BookingService
             ]);
 
             return new PosBookingResource($booking->refresh()->load($this->detailRelations()));
-        });
+        }, attempts: 3);
     }
 
     public function checkOut(Booking $booking, ?User $actor = null): PosBookingResource
     {
         return DB::transaction(function () use ($booking, $actor): PosBookingResource {
-            $booking->load('room');
+            $booking = Booking::query()->with('room')->lockForUpdate()->findOrFail($booking->id);
 
             if ($booking->status !== BookingStatusEnum::CheckedIn) {
                 throw ValidationException::withMessages([
@@ -219,10 +342,7 @@ class BookingService
                 'service_charge_percentage',
                 'service_charge_amount',
             ])->all());
-            $booking->total_amount = max(0,
-                (float) $booking->subtotal - (float) $booking->discount_amount
-                + (float) $booking->tax_amount + (float) $booking->service_charge_amount
-            );
+            $booking->total_amount = round($this->baseRoomTotal($booking) + (float) $booking->balance_adjustment_amount, 2);
 
             $amount = (float) $data['amount'];
             $balanceAmount = $this->balanceAmount($booking);
@@ -311,7 +431,6 @@ class BookingService
     public function cancel(Booking $booking, ?User $actor = null): PosBookingResource
     {
         return DB::transaction(function () use ($booking, $actor): PosBookingResource {
-            $room = Room::query()->lockForUpdate()->findOrFail($booking->room_id);
             $booking = Booking::query()->lockForUpdate()->findOrFail($booking->id);
 
             if ($booking->status !== BookingStatusEnum::Reserved) {
@@ -320,33 +439,71 @@ class BookingService
                 ]);
             }
 
+            $room = Room::query()->lockForUpdate()->findOrFail($booking->room_id);
             $booking->update([
                 'status' => BookingStatusEnum::Cancelled,
                 'updated_by' => $actor?->id,
             ]);
 
-            if ($room->status === RoomStatusEnum::Reserved) {
-                $activeStatuses = $room->bookings()
-                    ->whereIn('status', [BookingStatusEnum::Reserved, BookingStatusEnum::CheckedIn])
-                    ->distinct()
-                    ->pluck('status');
-
-                $roomStatus = match (true) {
-                    $activeStatuses->containsStrict(BookingStatusEnum::CheckedIn) => RoomStatusEnum::Occupied,
-                    $activeStatuses->containsStrict(BookingStatusEnum::Reserved) => RoomStatusEnum::Reserved,
-                    default => RoomStatusEnum::Available,
-                };
-
-                if ($roomStatus !== $room->status) {
-                    $room->update([
-                        'status' => $roomStatus,
-                        'updated_by' => $actor?->id,
-                    ]);
-                }
-            }
+            $this->releaseRoomReservation($room, $actor);
 
             return new PosBookingResource($booking->refresh()->load($this->detailRelations()));
-        });
+        }, attempts: 3);
+    }
+
+    private function releaseRoomReservation(Room $room, ?User $actor): void
+    {
+        if ($room->status !== RoomStatusEnum::Reserved) {
+            return;
+        }
+
+        $activeStatuses = $room->bookings()
+            ->whereIn('status', [BookingStatusEnum::Reserved, BookingStatusEnum::CheckedIn])
+            ->distinct()
+            ->pluck('status');
+
+        $roomStatus = match (true) {
+            $activeStatuses->containsStrict(BookingStatusEnum::CheckedIn) => RoomStatusEnum::Occupied,
+            $activeStatuses->containsStrict(BookingStatusEnum::Reserved) => RoomStatusEnum::Reserved,
+            default => RoomStatusEnum::Available,
+        };
+
+        if ($roomStatus !== $room->status) {
+            $room->update(['status' => $roomStatus, 'updated_by' => $actor?->id]);
+        }
+    }
+
+    private function moveOpenOrders(Booking $booking, Room $destination, ?User $actor): void
+    {
+        $attributes = ['room_id' => $destination->id, 'updated_by' => $actor?->id];
+
+        $booking->foodOrders()->whereIn('status', [FoodOrderStatusEnum::Pending, FoodOrderStatusEnum::Preparing])
+            ->update($attributes);
+        $booking->serviceOrders()->whereIn('status', [ServiceOrderStatusEnum::Pending, ServiceOrderStatusEnum::Processing])
+            ->update($attributes);
+    }
+
+    private function billableNights(Carbon $checkInAt, Carbon $checkOutAt): int
+    {
+        return max(1, (int) ceil($checkInAt->diffInDays($checkOutAt)));
+    }
+
+    private function subtotalAfterRoomChange(Booking $booking, Room $destination, Carbon $changedAt): float
+    {
+        if ($booking->charge_type === BookingChargeTypeEnum::Session) {
+            return (float) $booking->subtotal;
+        }
+
+        $nights = $this->billableNights($booking->expected_check_in_at, $booking->expected_check_out_at);
+        if ($booking->status === BookingStatusEnum::Reserved) {
+            return (float) $destination->price * $nights;
+        }
+
+        $elapsedNights = max(0, (int) $booking->expected_check_in_at->copy()->startOfDay()
+            ->diffInDays($changedAt->copy()->startOfDay()));
+        $remainingNights = max(0, $nights - $elapsedNights);
+
+        return round((float) $booking->subtotal + ((float) $destination->price - (float) $booking->room_rate) * $remainingNights, 2);
     }
 
     /**
@@ -362,16 +519,34 @@ class BookingService
         ];
     }
 
+    private function roomTotal(float $subtotal, float $discountAmount, float $taxAmount, float $serviceChargeAmount): float
+    {
+        return max(0, $subtotal - $discountAmount + $taxAmount + $serviceChargeAmount);
+    }
+
+    private function baseRoomTotal(Booking $booking): float
+    {
+        return $this->roomTotal(
+            (float) $booking->subtotal,
+            (float) $booking->discount_amount,
+            (float) $booking->tax_amount,
+            (float) $booking->service_charge_amount,
+        );
+    }
+
     private function payableAmount(Booking $booking): float
     {
-        return (float) $booking->total_amount
-            + $this->foodOrderAmount($booking)
-            + $this->serviceOrderAmount($booking);
+        return (float) $booking->total_amount + $this->orderAmount($booking);
+    }
+
+    private function orderAmount(Booking $booking): float
+    {
+        return $this->foodOrderAmount($booking) + $this->serviceOrderAmount($booking);
     }
 
     private function balanceAmount(Booking $booking): float
     {
-        return max(0, $this->payableAmount($booking) - (float) $booking->paid_amount);
+        return max(0, round($this->payableAmount($booking) - (float) $booking->paid_amount, 2));
     }
 
     private function foodOrderAmount(Booking $booking): float

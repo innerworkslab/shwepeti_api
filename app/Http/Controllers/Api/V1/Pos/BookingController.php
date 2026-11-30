@@ -31,7 +31,30 @@ class BookingController extends Controller
 
     public function store(SaveBookingRequest $request): JsonResponse
     {
-        $booking = $this->bookingService->create($request->validated(), $request->user());
+        $data = $request->validated();
+
+        if (isset($data['id'], $data['room_id'])) {
+            $booking = $this->bookingService->changeRoom(
+                (int) $data['id'],
+                (int) $data['room_id'],
+                $data['reason'] ?? null,
+                $request->user(),
+            );
+
+            return ApiResponse::resource('Booking room changed successfully.', $booking);
+        }
+
+        if (isset($data['id'])) {
+            $booking = $this->bookingService->updateAmount(
+                (int) $data['id'],
+                isset($data['balance_amount']) ? (float) $data['balance_amount'] : null,
+                $request->user(),
+            );
+
+            return ApiResponse::resource('Booking amount updated successfully.', $booking);
+        }
+
+        $booking = $this->bookingService->create($data, $request->user());
 
         return ApiResponse::resource('Booking saved successfully.', $booking, status: 201);
     }
@@ -40,12 +63,7 @@ class BookingController extends Controller
     {
         return ApiResponse::resource(
             'Booking retrieved successfully.',
-            PosBookingResource::make($booking->load([
-                'room.roomCategory',
-                'payments',
-                'foodOrders.items.menu.menuCategory',
-                'serviceOrders.items.item.itemCategory',
-            ])),
+            $this->bookingService->detail($booking),
         );
     }
 

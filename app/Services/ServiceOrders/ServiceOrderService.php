@@ -35,7 +35,7 @@ class ServiceOrderService
     public function create(array $data, ?User $actor = null): PosServiceOrderResource
     {
         return DB::transaction(function () use ($data, $actor): PosServiceOrderResource {
-            $booking = Booking::query()->with('room')->findOrFail($data['booking_id']);
+            $booking = Booking::query()->with('room')->lockForUpdate()->findOrFail($data['booking_id']);
             $this->ensureOrderableBooking($booking);
 
             $lines = collect($data['items'])->map(function (array $line) use ($data): array {

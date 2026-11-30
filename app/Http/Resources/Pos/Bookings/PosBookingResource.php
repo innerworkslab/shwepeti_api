@@ -10,10 +10,22 @@ use App\Http\Resources\Pos\Rooms\PosRoomResource;
 use App\Http\Resources\Pos\ServiceOrders\PosServiceOrderResource;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Collection;
 
 class PosBookingResource extends JsonResource
 {
     use FormatsDateTime;
+
+    /** @var Collection<int, object>|null */
+    private ?Collection $roomChanges = null;
+
+    /** @param Collection<int, object> $roomChanges */
+    public function withRoomChanges(Collection $roomChanges): self
+    {
+        $this->roomChanges = $roomChanges;
+
+        return $this;
+    }
 
     /**
      * @return array<string, mixed>
@@ -60,9 +72,24 @@ class PosBookingResource extends JsonResource
             'total_amount' => $this->total_amount,
             'paid_amount' => $this->paid_amount,
             'balance_amount' => number_format($balanceAmount, 2, '.', ''),
+            'balance_adjustment_amount' => $this->balance_adjustment_amount,
             'payments' => PosBookingPaymentResource::collection($this->whenLoaded('payments')),
             'food_orders' => PosFoodOrderResource::collection($this->whenLoaded('foodOrders')),
             'service_orders' => PosServiceOrderResource::collection($this->whenLoaded('serviceOrders')),
+            'room_changes' => $this->when($this->roomChanges !== null, fn () => $this->roomChanges->map(
+                fn (object $change): array => [
+                    'id' => $change->id,
+                    'from_room_id' => $change->from_room_id,
+                    'to_room_id' => $change->to_room_id,
+                    'changed_at' => $this->dateTime($change->changed_at),
+                    'changed_by' => $change->changed_by,
+                    'from_room_rate' => number_format((float) $change->from_room_rate, 2, '.', ''),
+                    'to_room_rate' => number_format((float) $change->to_room_rate, 2, '.', ''),
+                    'subtotal_before' => number_format((float) $change->subtotal_before, 2, '.', ''),
+                    'subtotal_after' => number_format((float) $change->subtotal_after, 2, '.', ''),
+                    'reason' => $change->reason,
+                ],
+            )),
             'note' => $this->note,
             'created_by' => $this->created_by,
             'updated_by' => $this->updated_by,

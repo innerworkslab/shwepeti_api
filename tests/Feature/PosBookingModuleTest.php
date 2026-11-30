@@ -12,6 +12,7 @@ use App\Enums\FoodOrderStatusEnum;
 use App\Enums\PaymentMethodEnum;
 use App\Enums\RoomBedTypeEnum;
 use App\Enums\RoomStatusEnum;
+use App\Enums\ServiceOrderStatusEnum;
 use App\Enums\UserPortalAccessEnum;
 use App\Enums\UserRoleEnum;
 use App\Models\Booking;
@@ -448,6 +449,351 @@ class PosBookingModuleTest extends TestCase
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('meta.per_page', 1);
+    }
+
+    public function test_reserved_room_change_reprices_the_entire_stay_and_records_history_once(): void
+    {
+        $source = $this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]);
+        $destination = $this->createAvailableRoom(['price' => 150]);
+        $booking = $this->createBoardBooking($source, [
+            'expected_check_in_at' => '2026-12-01 12:30:00',
+            'expected_check_out_at' => '2026-12-03 11:30:00',
+            'subtotal' => 200,
+            'paid_amount' => 20,
+            'balance_adjustment_amount' => -10,
+        ]);
+        $headers = $this->posAuthHeaders(['bookings.update', 'bookings.view']);
+        $payload = ['id' => $booking->id, 'room_id' => $destination->id, 'reason' => 'Guest requested an upgrade.'];
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.room_id', $destination->id)
+            ->assertJsonPath('data.room.status', RoomStatusEnum::Reserved->value)
+            ->assertJsonPath('data.subtotal', '300.00')
+            ->assertJsonPath('data.balance_amount', '270.00');
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', $payload)->assertOk();
+
+        $this->withHeaders($headers)->getJson("/api/v1/pos/bookings/{$booking->id}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data.room_changes')
+            ->assertJsonPath('data.room_changes.0.from_room_id', $source->id)
+            ->assertJsonPath('data.room_changes.0.to_room_id', $destination->id)
+            ->assertJsonPath('data.room_changes.0.from_room_rate', '100.00')
+            ->assertJsonPath('data.room_changes.0.to_room_rate', '150.00')
+            ->assertJsonPath('data.room_changes.0.subtotal_before', '200.00')
+            ->assertJsonPath('data.room_changes.0.subtotal_after', '300.00')
+            ->assertJsonPath('data.room_changes.0.reason', $payload['reason']);
+        $this->assertDatabaseHas('rooms', ['id' => $source->id, 'status' => RoomStatusEnum::Available->value]);
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'room_id' => $destination->id, 'balance_amount' => 270]);
+    }
+
+    public function test_checked_in_room_changes_bill_each_night_once_and_carry_the_new_total_into_checkout(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 2)->setTime(14, 0));
+        $source = $this->createAvailableRoom(['status' => RoomStatusEnum::Occupied]);
+        $second = $this->createAvailableRoom(['price' => 150]);
+        $third = $this->createAvailableRoom(['price' => 170]);
+        $fourth = $this->createAvailableRoom(['price' => 200]);
+        $booking = $this->createBoardBooking($source, [
+            'status' => BookingStatusEnum::CheckedIn,
+            'expected_check_in_at' => '2026-12-01 12:30:00',
+            'expected_check_out_at' => '2026-12-04 11:30:00',
+            'checked_in_at' => '2026-12-01 12:30:00',
+            'subtotal' => 300,
+            'total_amount' => 300,
+        ]);
+        $headers = $this->posAuthHeaders(['bookings.update', 'bookings.checkout']);
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $second->id])
+            ->assertOk()
+            ->assertJsonPath('data.subtotal', '400.00')
+            ->assertJsonPath('data.room_changes.0.changed_at', '2026-12-02 14:00:00');
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $third->id])
+            ->assertOk()
+            ->assertJsonPath('data.subtotal', '440.00');
+
+        $this->travel(1)->day();
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $fourth->id])
+            ->assertOk()
+            ->assertJsonCount(3, 'data.room_changes')
+            ->assertJsonPath('data.room_changes.2.subtotal_before', '440.00')
+            ->assertJsonPath('data.room_changes.2.subtotal_after', '470.00')
+            ->assertJsonPath('data.room.status', RoomStatusEnum::Occupied->value)
+            ->assertJsonPath('data.balance_amount', '470.00');
+
+        $this->assertDatabaseHas('rooms', ['id' => $source->id, 'status' => RoomStatusEnum::Dirty->value]);
+        $this->assertDatabaseHas('rooms', ['id' => $third->id, 'status' => RoomStatusEnum::Dirty->value]);
+        $this->withHeaders($headers)->postJson("/api/v1/pos/bookings/{$booking->id}/checkout", [
+            'cashbook_id' => $this->createCashbook()->id,
+            'payment_method' => PaymentMethodEnum::Cash->value,
+            'amount' => 470,
+        ])->assertOk()
+            ->assertJsonPath('data.room_id', $fourth->id)
+            ->assertJsonPath('data.total_amount', '470.00')
+            ->assertJsonPath('data.balance_amount', '0.00');
+    }
+
+    public function test_checked_in_room_change_moves_open_orders_and_preserves_completed_order_locations(): void
+    {
+        $this->travelTo(now()->setDate(2026, 11, 21)->setTime(15, 0));
+        $source = $this->createAvailableRoom(['status' => RoomStatusEnum::Occupied]);
+        $destination = $this->createAvailableRoom(['price' => 150]);
+        $booking = $this->createBoardBooking($source, [
+            'status' => BookingStatusEnum::CheckedIn,
+            'charge_type' => BookingChargeTypeEnum::Session,
+            'session_rate' => 100,
+        ]);
+        $food = $booking->foodOrders()->create([
+            'room_id' => $source->id, 'order_no' => 'FO-MOVE', 'status' => FoodOrderStatusEnum::Preparing, 'total_amount' => 20,
+        ]);
+        $served = $booking->foodOrders()->create([
+            'room_id' => $source->id, 'order_no' => 'FO-SERVED', 'status' => FoodOrderStatusEnum::Served, 'total_amount' => 10,
+        ]);
+        $service = $booking->serviceOrders()->create([
+            'room_id' => $source->id, 'order_no' => 'SO-MOVE', 'status' => ServiceOrderStatusEnum::Processing, 'total_amount' => 5,
+        ]);
+        $completed = $booking->serviceOrders()->create([
+            'room_id' => $source->id, 'order_no' => 'SO-COMPLETED', 'status' => ServiceOrderStatusEnum::Completed, 'total_amount' => 15,
+        ]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $destination->id])
+            ->assertOk()
+            ->assertJsonPath('data.subtotal', '100.00')
+            ->assertJsonPath('data.session_rate', '100.00')
+            ->assertJsonPath('data.grand_total_amount', '150.00');
+
+        $this->assertDatabaseHas('food_orders', ['id' => $food->id, 'room_id' => $destination->id]);
+        $this->assertDatabaseHas('food_orders', ['id' => $served->id, 'room_id' => $source->id]);
+        $this->assertDatabaseHas('service_orders', ['id' => $service->id, 'room_id' => $destination->id]);
+        $this->assertDatabaseHas('service_orders', ['id' => $completed->id, 'room_id' => $source->id]);
+    }
+
+    public function test_room_change_rejects_overlapping_reservation_without_updating_booking_or_history(): void
+    {
+        $source = $this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]);
+        $destination = $this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]);
+        $booking = $this->createBoardBooking($source);
+        $this->createBoardBooking($destination);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $destination->id])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['room_id' => 'This room already has a booking for the selected date and time.']);
+
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'room_id' => $source->id]);
+        $this->assertDatabaseCount('booking_room_changes', 0);
+    }
+
+    #[TestWith([RoomStatusEnum::Occupied])]
+    #[TestWith([RoomStatusEnum::Maintenance])]
+    #[TestWith([RoomStatusEnum::Dirty])]
+    public function test_room_change_rejects_an_unavailable_destination(RoomStatusEnum $status): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom());
+        $destination = $this->createAvailableRoom(['status' => $status]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $destination->id])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['room_id' => 'This room is not available for booking.']);
+    }
+
+    #[TestWith([BookingStatusEnum::CheckedOut])]
+    #[TestWith([BookingStatusEnum::Cancelled])]
+    public function test_room_change_rejects_a_closed_booking(BookingStatusEnum $status): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom(), ['status' => $status]);
+        $destination = $this->createAvailableRoom();
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $destination->id])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['id' => 'Only reserved or checked-in bookings can change rooms.']);
+    }
+
+    public function test_room_change_requires_booking_update_permission(): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom());
+        $destination = $this->createAvailableRoom();
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.create']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'room_id' => $destination->id])
+            ->assertForbidden();
+    }
+
+    public function test_it_recalculates_booking_amount_and_balance_from_an_id_only_payload(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Occupied]);
+        $booking = $this->createBoardBooking($room, [
+            'status' => BookingStatusEnum::CheckedIn,
+            'discount_amount' => 10,
+            'tax_amount' => 5,
+            'service_charge_amount' => 2,
+            'paid_amount' => 40,
+            'balance_amount' => 60,
+        ]);
+        $booking->foodOrders()->create([
+            'room_id' => $room->id,
+            'order_no' => 'FO-ACTIVE',
+            'status' => FoodOrderStatusEnum::Pending,
+            'total_amount' => 25,
+        ]);
+        $booking->foodOrders()->create([
+            'room_id' => $room->id,
+            'order_no' => 'FO-CANCELLED',
+            'status' => FoodOrderStatusEnum::Cancelled,
+            'total_amount' => 15,
+        ]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id])
+            ->assertOk()
+            ->assertJsonPath('data.id', $booking->id)
+            ->assertJsonPath('data.status', BookingStatusEnum::CheckedIn->value)
+            ->assertJsonPath('data.total_amount', '97.00')
+            ->assertJsonPath('data.grand_total_amount', '122.00')
+            ->assertJsonPath('data.balance_amount', '82.00');
+
+        $this->assertDatabaseCount('bookings', 1);
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'total_amount' => 97,
+            'paid_amount' => 40,
+            'balance_amount' => 82,
+        ]);
+        $this->assertDatabaseCount('booking_payments', 0);
+    }
+
+    public function test_it_honors_a_changed_balance_amount_in_booking_details_and_checkout(): void
+    {
+        $room = $this->createAvailableRoom(['status' => RoomStatusEnum::Occupied]);
+        $booking = $this->createBoardBooking($room, [
+            'status' => BookingStatusEnum::CheckedIn,
+            'room_rate' => 45000,
+            'subtotal' => 45000,
+            'total_amount' => 45000,
+            'paid_amount' => 20000,
+            'balance_amount' => 29500,
+        ]);
+        $booking->foodOrders()->create([
+            'room_id' => $room->id,
+            'order_no' => 'FO-BALANCE',
+            'status' => FoodOrderStatusEnum::Served,
+            'total_amount' => 4500,
+        ]);
+        $cashbook = $this->createCashbook();
+        $headers = $this->posAuthHeaders(['bookings.update', 'bookings.view', 'bookings.checkout']);
+        $payload = ['id' => $booking->id, 'balance_amount' => '25000.00'];
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.balance_amount', '25000.00')
+            ->assertJsonPath('data.grand_total_amount', '45000.00')
+            ->assertJsonPath('data.paid_amount', '20000.00');
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', $payload)->assertOk();
+        $this->withHeaders($headers)->postJson('/api/v1/pos/bookings', ['id' => $booking->id])->assertOk();
+        $this->withHeaders($headers)->getJson("/api/v1/pos/bookings/{$booking->id}")
+            ->assertOk()
+            ->assertJsonPath('data.balance_amount', '25000.00')
+            ->assertJsonPath('data.balance_adjustment_amount', '-4500.00');
+        $this->assertDatabaseHas('bookings', [
+            'id' => $booking->id,
+            'balance_amount' => 25000,
+            'balance_adjustment_amount' => -4500,
+        ]);
+        $this->assertDatabaseCount('booking_payments', 0);
+
+        $this->withHeaders($headers)
+            ->postJson("/api/v1/pos/bookings/{$booking->id}/checkout", [
+                'cashbook_id' => $cashbook->id,
+                'payment_method' => PaymentMethodEnum::Cash->value,
+                'amount' => 25000,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.balance_amount', '0.00')
+            ->assertJsonPath('data.grand_total_amount', '45000.00');
+    }
+
+    #[TestWith(['0', '0.00', '-100.00'])]
+    #[TestWith(['120.25', '120.25', '20.25'])]
+    public function test_it_sets_a_reserved_booking_to_the_requested_balance_amount(string $requestedBalance, string $expectedBalance, string $adjustment): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]));
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'balance_amount' => $requestedBalance])
+            ->assertOk()
+            ->assertJsonPath('data.balance_amount', $expectedBalance)
+            ->assertJsonPath('data.balance_adjustment_amount', $adjustment);
+    }
+
+    #[TestWith([-1])]
+    #[TestWith(['0.001'])]
+    #[TestWith(['100000000000000000.00'])]
+    #[TestWith([null])]
+    public function test_it_returns_422_for_an_invalid_booking_balance_amount(int|string|null $balanceAmount): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom());
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id, 'balance_amount' => $balanceAmount])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('balance_amount');
+    }
+
+    #[TestWith([BookingStatusEnum::CheckedOut])]
+    #[TestWith([BookingStatusEnum::Cancelled])]
+    public function test_it_cannot_recalculate_booking_amount_for_a_closed_booking(BookingStatusEnum $status): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom(), ['status' => $status]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'id' => 'Only reserved or checked-in bookings can have their amounts updated.',
+            ]);
+    }
+
+    public function test_it_requires_update_permission_to_recalculate_booking_amount(): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom());
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.create']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id])
+            ->assertForbidden();
+    }
+
+    public function test_it_returns_422_when_recalculating_booking_amount_with_an_invalid_id(): void
+    {
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => 'invalid'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['id' => 'The id field must be an integer.']);
+    }
+
+    public function test_it_recalculates_booking_amount_for_a_reserved_booking_with_a_deposit(): void
+    {
+        $booking = $this->createBoardBooking($this->createAvailableRoom(['status' => RoomStatusEnum::Reserved]), [
+            'paid_amount' => 25,
+        ]);
+
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => $booking->id])
+            ->assertOk()
+            ->assertJsonPath('data.status', BookingStatusEnum::Reserved->value)
+            ->assertJsonPath('data.balance_amount', '75.00');
+
+        $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'balance_amount' => 75]);
+    }
+
+    public function test_it_returns_404_when_recalculating_booking_amount_for_an_unknown_id(): void
+    {
+        $this->withHeaders($this->posAuthHeaders(['bookings.update']))
+            ->postJson('/api/v1/pos/bookings', ['id' => 1])
+            ->assertNotFound();
     }
 
     public function test_it_creates_a_reserved_booking_and_marks_room_reserved(): void
