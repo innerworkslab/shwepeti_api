@@ -59,6 +59,7 @@ class ProfitAndLossReportTest extends TestCase
             $report = simplexml_load_string($zip->getFromName('xl/worksheets/sheet1.xml'));
             $rows = $report->sheetData->row;
             $this->assertCount(11, $rows);
+            $this->assertSame('Stock In Expense', (string) $rows[6]->c[0]->is->t);
             $this->assertSame('Total Expense', (string) $rows[9]->c[0]->is->t);
             $this->assertSame('20.25', (string) $rows[9]->c[1]->v);
             $this->assertSame('Profit / Loss', (string) $rows[10]->c[0]->is->t);
@@ -110,7 +111,7 @@ class ProfitAndLossReportTest extends TestCase
                 ['name' => 'Other Income', 'amount' => '30.00'],
                 ['name' => 'Total Income', 'amount' => '172.00'],
                 ['name' => 'Operating Expense', 'amount' => '40.00'],
-                ['name' => 'Purchasing', 'amount' => '0.00'],
+                ['name' => 'Stock In Expense', 'amount' => '0.00'],
                 ['name' => 'Other Expense', 'amount' => '0.00'],
                 ['name' => 'Depreciation', 'amount' => '5.00'],
                 ['name' => 'Total Expense', 'amount' => '45.00'],
@@ -121,7 +122,7 @@ class ProfitAndLossReportTest extends TestCase
             ->assertJsonMissingPath('meta.notes');
     }
 
-    public function test_purchasing_includes_posted_stock_in_totals_within_the_period_once(): void
+    public function test_stock_in_expense_includes_posted_stock_in_totals_within_the_period_once(): void
     {
         $warehouse = Warehouse::query()->create(['code' => 'MAIN', 'name' => 'Main Warehouse']);
         foreach ([
@@ -149,7 +150,7 @@ class ProfitAndLossReportTest extends TestCase
 
         $this->getJson(self::ENDPOINT.self::PERIOD)->assertOk()
             ->assertJsonPath('data.4.amount', '10.00')
-            ->assertJsonPath('data.5', ['name' => 'Purchasing', 'amount' => '170.75'])
+            ->assertJsonPath('data.5', ['name' => 'Stock In Expense', 'amount' => '170.75'])
             ->assertJsonPath('data.8.amount', '180.75')
             ->assertJsonPath('data.9.amount', '-180.75')
             ->assertJsonPath('meta.recorded_total_expense', '180.75')

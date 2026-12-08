@@ -38,7 +38,7 @@ class SupplierPayableModuleTest extends TestCase
             ->assertJsonValidationErrors('total_amount');
     }
 
-    public function test_partially_paid_stock_in_and_ap_payment_update_cash_and_supplier_balances(): void
+    public function test_partially_paid_stock_in_updates_supplier_balance_without_posting_to_cashbook(): void
     {
         $headers = $this->authHeaders();
         $warehouse = Warehouse::query()->create(['code' => 'MAIN', 'name' => 'Main Warehouse']);
@@ -71,7 +71,6 @@ class SupplierPayableModuleTest extends TestCase
         $stockIn = $this->withHeaders($headers)->postJson('/api/v1/admin/stock-ins', [
             'warehouse_id' => $warehouse->id,
             'supplier_id' => $supplierId,
-            'cashbook_id' => $cashbookId,
             'total_amount' => 1000,
             'paid_amount' => 400,
             'transaction_date' => '2026-09-25 09:00:00',
@@ -82,6 +81,7 @@ class SupplierPayableModuleTest extends TestCase
                 'unit_cost' => 100,
             ]],
         ])->assertCreated()
+            ->assertJsonPath('data.cashbook_id', null)
             ->assertJsonPath('data.total_amount', '1000.00')
             ->assertJsonPath('data.paid_amount', '400.00')
             ->assertJsonPath('data.payable_amount', '600.00');
@@ -93,8 +93,9 @@ class SupplierPayableModuleTest extends TestCase
         ])->assertOk();
 
         $this->assertDatabaseHas('suppliers', ['id' => $supplierId, 'payable_balance' => 600]);
-        $this->assertDatabaseHas('cashbooks', ['id' => $cashbookId, 'current_balance' => 4600]);
+        $this->assertDatabaseHas('cashbooks', ['id' => $cashbookId, 'current_balance' => 5000]);
         $this->assertDatabaseHas('supplier_ap_ledgers', ['supplier_id' => $supplierId, 'transaction_type' => 'purchase', 'amount' => 600]);
+        $this->assertDatabaseCount('cashbook_transactions', 0);
 
         $payment = $this->withHeaders($headers)->postJson('/api/v1/admin/supplier-ap-payments', [
             'supplier_id' => $supplierId,
@@ -112,9 +113,9 @@ class SupplierPayableModuleTest extends TestCase
             ->assertJsonPath('data.status', 'posted');
 
         $this->assertDatabaseHas('suppliers', ['id' => $supplierId, 'payable_balance' => 350]);
-        $this->assertDatabaseHas('cashbooks', ['id' => $cashbookId, 'current_balance' => 4350]);
+        $this->assertDatabaseHas('cashbooks', ['id' => $cashbookId, 'current_balance' => 4750]);
         $this->assertDatabaseHas('supplier_ap_ledgers', ['supplier_id' => $supplierId, 'transaction_type' => 'payment', 'amount' => 250]);
-        $this->assertDatabaseCount('cashbook_transactions', 2);
+        $this->assertDatabaseCount('cashbook_transactions', 1);
     }
 
     public function test_it_lists_supplier_ap_payments_by_supplier(): void

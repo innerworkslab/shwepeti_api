@@ -43,16 +43,6 @@ class SupplierApLedgerService
                 throw ValidationException::withMessages(['supplier_id' => ['The supplier is inactive.']]);
             }
 
-            if ((float) $stockIn->paid_amount > 0) {
-                $this->cashbookTransactionService->post([
-                    'cashbook_id' => $stockIn->cashbook_id,
-                    'transaction_type' => CashbookTransactionTypeEnum::Expense->value,
-                    'amount' => $stockIn->paid_amount,
-                    'transaction_date' => $stockIn->transaction_date,
-                    'remark' => "Stock-in payment {$stockIn->reference_no}",
-                ], $actor, $stockIn);
-            }
-
             $outstanding = (float) $stockIn->total_amount - (float) $stockIn->paid_amount;
 
             if ($outstanding <= 0) {

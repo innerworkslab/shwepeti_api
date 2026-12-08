@@ -50,7 +50,7 @@ class ProfitAndLossReportService
         $operatingExpenses = (float) (clone $manualTransactions)
             ->where('transaction_type', CashbookTransactionTypeEnum::Expense)->sum('amount');
 
-        $purchasing = round((float) StockIn::query()
+        $stockInExpense = round((float) StockIn::query()
             ->where('status', StockInStatusEnum::Posted)
             ->where('transaction_date', '>=', $start)
             ->where('transaction_date', '<', $end)
@@ -73,7 +73,7 @@ class ProfitAndLossReportService
             ->where('period', '<=', $filters['date_to'])->sum('amount');
         $totalRevenue = $roomRevenue + $foodRevenue + $serviceRevenue + $otherIncome;
         $recordedCosts = $recordedFoodCosts + $recordedStockCosts;
-        $totalExpenses = $operatingExpenses + $purchasing + $depreciation;
+        $totalExpenses = $operatingExpenses + $stockInExpense + $depreciation;
         $grossProfit = $totalRevenue - $recordedCosts;
         $netProfit = $grossProfit - $totalExpenses;
 
@@ -84,7 +84,7 @@ class ProfitAndLossReportService
                 ['name' => 'Other Income', 'amount' => $this->decimal($serviceRevenue + $otherIncome)],
                 ['name' => 'Total Income', 'amount' => $this->decimal($totalRevenue)],
                 ['name' => 'Operating Expense', 'amount' => $this->decimal($operatingExpenses + $recordedCosts)],
-                ['name' => 'Purchasing', 'amount' => $this->decimal($purchasing)],
+                ['name' => 'Stock In Expense', 'amount' => $this->decimal($stockInExpense)],
                 ['name' => 'Other Expense', 'amount' => $this->decimal(0)],
                 ['name' => 'Depreciation', 'amount' => $this->decimal($depreciation)],
                 ['name' => 'Total Expense', 'amount' => $this->decimal($totalExpenses + $recordedCosts)],

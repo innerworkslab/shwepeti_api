@@ -19,12 +19,6 @@ class SaveStockInRequest extends FormRequest
             'reference_no' => ['nullable', 'string', 'max:255', Rule::unique('stock_ins', 'reference_no')->ignore($this->input('id'))],
             'warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
             'supplier_id' => ['required', 'integer', 'exists:suppliers,id'],
-            'cashbook_id' => [
-                'nullable',
-                Rule::requiredIf(fn (): bool => (float) $this->input('paid_amount', 0) > 0),
-                'integer',
-                'exists:cashbooks,id',
-            ],
             'total_amount' => ['required', 'numeric', 'min:0'],
             'paid_amount' => ['required', 'numeric', 'min:0', 'lte:total_amount'],
             'transaction_date' => ['required', 'date'],

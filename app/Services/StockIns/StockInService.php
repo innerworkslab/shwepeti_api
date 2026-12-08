@@ -49,7 +49,7 @@ class StockInService
             $values = [
                 'warehouse_id' => $data['warehouse_id'],
                 'supplier_id' => $data['supplier_id'],
-                'cashbook_id' => $data['cashbook_id'] ?? null,
+                'cashbook_id' => null,
                 'paid_amount' => $data['paid_amount'],
                 'transaction_date' => $data['transaction_date'],
                 'remark' => $data['remark'] ?? null,
