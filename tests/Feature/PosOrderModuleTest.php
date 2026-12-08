@@ -388,8 +388,10 @@ class PosOrderModuleTest extends TestCase
             'item_id' => $item->id, 'warehouse_id' => $miniBar->id, 'quantity' => 3, 'available_quantity' => 3,
         ]);
 
-        $this->withHeaders($headers)->getJson("/api/v1/pos/service-orders/warehouses?booking_id={$bookingId}")
+        $this->withHeaders($headers)->getJson("/api/v1/pos/warehouses?booking_id={$bookingId}")
             ->assertOk()->assertJsonPath('data.*.id', [$miniBar->id, $warehouse->id]);
+        $this->getJson("/api/v1/pos/service-orders/warehouses?booking_id={$bookingId}")
+            ->assertNotFound();
         $this->getJson("/api/v1/pos/items?warehouse_id={$miniBar->id}")
             ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $item->id)
             ->assertJsonPath('data.0.available_quantity', '3.000000');
