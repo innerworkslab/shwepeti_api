@@ -211,6 +211,35 @@ class HotelReportTest extends TestCase
             ->assertJsonPath('data.0.description', 'Laundry Service')->assertJsonPath('meta.summary.total_other_bill_revenue', '15000.00');
     }
 
+    public function test_warehouse_order_revenue_is_reported_on_confirmation_date(): void
+    {
+        $this->admin();
+        $booking = $this->booking();
+        $miniBar = $booking->room->miniBar()->firstOrFail();
+        $item = $this->item();
+        $order = ServiceOrder::query()->forceCreate([
+            'room_id' => $booking->room_id,
+            'booking_id' => $booking->id,
+            'warehouse_id' => $miniBar->id,
+            'order_no' => 'MINI-BAR',
+            'type' => 'item',
+            'status' => 'pending',
+            'total_amount' => 1500,
+            'created_at' => '2026-10-22 12:00:00',
+        ]);
+        $order->items()->create(['item_id' => $item->id, 'qty' => 1, 'unit_price' => 1500, 'total' => 1500]);
+
+        $this->getJson(self::BASE.'other-bills?date=2026-10-22')->assertOk()->assertJsonCount(0, 'data');
+        $order->update(['status' => 'completed', 'stock_posted_at' => '2026-10-23 08:00:00']);
+
+        $this->getJson(self::BASE.'other-bills?date=2026-10-23')->assertOk()
+            ->assertJsonPath('data.0.date', '2026-10-23')
+            ->assertJsonPath('meta.summary.total_other_bill_revenue', '1500.00');
+        $this->getJson(self::BASE.'daily-summary?date_from=2026-10-22&date_to=2026-10-23')->assertOk()
+            ->assertJsonPath('data.0.other_bill_revenue', '0.00')
+            ->assertJsonPath('data.1.other_bill_revenue', '1500.00');
+    }
+
     public function test_inventory_reconstructs_opening_movements_adjustments_and_warehouse_transfers(): void
     {
         $this->admin();

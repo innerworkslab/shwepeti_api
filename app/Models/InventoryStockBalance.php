@@ -33,6 +33,11 @@ class InventoryStockBalance extends Model
     {
         return $query
             ->when($filters['item_id'] ?? null, fn (Builder $query, mixed $id) => $query->where('item_id', $id))
-            ->when($filters['warehouse_id'] ?? null, fn (Builder $query, mixed $id) => $query->where('warehouse_id', $id));
+            ->when($filters['warehouse_id'] ?? null, fn (Builder $query, mixed $id) => $query->where('warehouse_id', $id))
+            ->when(isset($filters['warehouse_type']) || isset($filters['room_id']), fn (Builder $query) => $query
+                ->whereHas('warehouse', fn (Builder $warehouses) => $warehouses->filter([
+                    'type' => $filters['warehouse_type'] ?? null,
+                    'room_id' => $filters['room_id'] ?? null,
+                ])));
     }
 }

@@ -31,6 +31,8 @@ Route::prefix('v1/pos')->name('pos.')->group(function (): void {
             ->middlewareFor('index', 'feature:menus.view');
         Route::apiResource('items', ItemController::class)->only(['index'])
             ->middlewareFor('index', 'feature:items.view');
+        Route::get('warehouses', [ServiceOrderController::class, 'warehouses'])
+            ->middleware('feature:service_orders.create')->name('warehouses.index');
         Route::apiResource('cashbooks', CashbookController::class)->only(['index'])
             ->middlewareFor('index', 'feature:cashbooks.view');
         Route::get('cashbooks/all', [CashbookController::class, 'all'])->middleware('feature:cashbooks.view')->name('cashbooks.all');

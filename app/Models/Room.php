@@ -3,12 +3,15 @@
 namespace App\Models;
 
 use App\Enums\RoomStatusEnum;
+use App\Enums\WarehouseTypeEnum;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Str;
 use OwenIt\Auditing\Auditable;
 use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
 
@@ -16,6 +19,13 @@ use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
 class Room extends Model implements AuditableContract
 {
     use Auditable, SoftDeletes;
+
+    protected static function booted(): void
+    {
+        static::created(function (Room $room): void {
+            $room->ensureMiniBar();
+        });
+    }
 
     protected function casts(): array
     {
@@ -33,6 +43,20 @@ class Room extends Model implements AuditableContract
     public function beds(): HasMany
     {
         return $this->hasMany(RoomBed::class);
+    }
+
+    public function miniBar(): HasOne
+    {
+        return $this->hasOne(Warehouse::class);
+    }
+
+    public function ensureMiniBar(): Warehouse
+    {
+        return $this->miniBar()->firstOrCreate([], [
+            'code' => 'MB-'.$this->id.'-'.Str::ulid(),
+            'name' => Str::limit($this->name, 246, '').' Mini Bar',
+            'type' => WarehouseTypeEnum::MiniBar,
+        ]);
     }
 
     public function bookings(): HasMany

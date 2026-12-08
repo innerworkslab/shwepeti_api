@@ -112,6 +112,35 @@ class RoomManagementModuleTest extends TestCase
         ]);
     }
 
+    public function test_room_creation_provisions_one_mini_bar_and_preserves_it_on_update(): void
+    {
+        $headers = $this->authHeaders();
+        $categoryId = $this->withHeaders($headers)->postJson('/api/v1/admin/room-categories', [
+            'name' => 'Suite',
+        ])->assertCreated()->json('data.id');
+        $payload = [
+            'name' => 'Room 101',
+            'room_category_id' => $categoryId,
+            'price' => 120,
+            'room_beds' => [['bed_type' => RoomBedTypeEnum::KingBed->value, 'qty' => 1]],
+        ];
+
+        $room = $this->postJson('/api/v1/admin/rooms', $payload)->assertCreated()
+            ->assertJsonPath('data.mini_bar.type', 'mini_bar')
+            ->assertJsonPath('data.mini_bar.name', 'Room 101 Mini Bar');
+        $roomId = $room->json('data.id');
+        $miniBarId = $room->json('data.mini_bar.id');
+        $room->assertJsonPath('data.mini_bar.room_id', $roomId);
+
+        $this->postJson('/api/v1/admin/rooms', [...$payload, 'id' => $roomId, 'price' => 150])
+            ->assertOk()->assertJsonPath('data.mini_bar.id', $miniBarId);
+        $this->postJson('/api/v1/admin/warehouses', [
+            'name' => 'Second Mini Bar', 'code' => 'MB-SECOND', 'type' => 'mini_bar', 'room_id' => $roomId,
+        ])->assertUnprocessable()->assertJsonValidationErrors('room_id');
+        $this->getJson("/api/v1/admin/warehouses?type=mini_bar&room_id={$roomId}")
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $miniBarId);
+    }
+
     public function test_it_updates_room_status_with_dedicated_endpoint(): void
     {
         $headers = $this->authHeaders();

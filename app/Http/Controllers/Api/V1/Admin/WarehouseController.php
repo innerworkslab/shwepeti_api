@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1\Admin;
 
+use App\Enums\WarehouseTypeEnum;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Warehouses\SaveWarehouseRequest;
 use App\Http\Requests\Warehouses\ToggleWarehouseActiveRequest;
@@ -11,6 +12,7 @@ use App\Services\Warehouses\WarehouseService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class WarehouseController extends Controller
 {
@@ -18,7 +20,12 @@ class WarehouseController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $warehouses = $this->warehouseService->paginate($request->only(['search', 'is_active', 'page', 'per_page']));
+        $request->validate([
+            'type' => ['nullable', Rule::enum(WarehouseTypeEnum::class)],
+            'room_id' => ['nullable', 'integer', 'exists:rooms,id'],
+        ]);
+
+        $warehouses = $this->warehouseService->paginate($request->only(['search', 'type', 'room_id', 'is_active', 'page', 'per_page']));
 
         return ApiResponse::resource('Warehouses retrieved successfully.', WarehouseResource::collection($warehouses));
     }

@@ -68,8 +68,9 @@ class RoomController extends Controller
             PosRoomResource::make($room->load([
                 'roomCategory',
                 'beds',
+                'miniBar',
                 'bookings.foodOrders',
-                'bookings.serviceOrders',
+                'bookings.serviceOrders.warehouse',
                 'bookings' => fn ($query) => $query
                     ->whereIn('status', [BookingStatusEnum::Reserved->value, BookingStatusEnum::CheckedIn->value])
                     ->orderBy('expected_check_in_at', 'asc'),

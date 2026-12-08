@@ -26,13 +26,19 @@ class ItemService
         return $query->paginate((int) ($filters['per_page'] ?? 15));
     }
 
-    public function byWarehouse(int $warehouseId, array $filters = []): LengthAwarePaginator|Collection
+    public function byWarehouse(int $warehouseId, array $filters = [], bool $onlyAvailable = false): LengthAwarePaginator|Collection
     {
         $query = Item::query()
             ->with(['itemCategory', 'stockUnit', 'unitConversions.fromUnit', 'unitConversions.toUnit'])
             ->withSum([
                 'stockBalances as balance_quantity' => fn ($query) => $query->where('warehouse_id', $warehouseId),
             ], 'quantity')
+            ->withSum([
+                'stockBalances as available_quantity' => fn ($query) => $query->where('warehouse_id', $warehouseId),
+            ], 'available_quantity')
+            ->withCasts(['available_quantity' => 'decimal:6'])
+            ->when($onlyAvailable, fn ($query) => $query->whereHas('stockBalances', fn ($balances) => $balances
+                ->where('warehouse_id', $warehouseId)->where('available_quantity', '>', 0)))
             ->filter($filters)
             ->latest();
 

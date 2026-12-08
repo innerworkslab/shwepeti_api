@@ -10,6 +10,7 @@ use App\Enums\CashbookTransactionTypeEnum;
 use App\Enums\FoodOrderStatusEnum;
 use App\Enums\RoomStatusEnum;
 use App\Enums\ServiceOrderStatusEnum;
+use App\Enums\WarehouseTypeEnum;
 use App\Http\Resources\Pos\Bookings\PosBookingResource;
 use App\Models\Booking;
 use App\Models\BookingPayment;
@@ -29,7 +30,8 @@ class BookingService
     public function paginate(array $filters = []): LengthAwarePaginator|Collection
     {
         $query = Booking::query()
-            ->with(['room.roomCategory', 'payments'])
+            ->with(['room.roomCategory', 'room.miniBar', 'payments'])
+            ->withOrderAmounts()
             ->filter($filters)
             ->latest();
 
@@ -205,6 +207,13 @@ class BookingService
                 return $this->detail($booking);
             }
 
+            if ($booking->serviceOrders()->open()
+                ->whereHas('warehouse', fn ($query) => $query->where('type', WarehouseTypeEnum::MiniBar))->exists()) {
+                throw ValidationException::withMessages([
+                    'room_id' => ['Confirm or cancel open mini bar orders before changing rooms.'],
+                ]);
+            }
+
             $rooms = Room::query()->whereIn('id', [$sourceRoomId, $roomId])
                 ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $sourceRoom = $rooms->get($sourceRoomId);
@@ -306,6 +315,8 @@ class BookingService
                 ]);
             }
 
+            $this->ensureWarehouseOrdersResolved($booking);
+
             $booking->update([
                 'status' => BookingStatusEnum::CheckedOut,
                 'checked_out_at' => now(),
@@ -335,6 +346,8 @@ class BookingService
                     'booking' => ['Only checked-in bookings can be checked out.'],
                 ]);
             }
+
+            $this->ensureWarehouseOrdersResolved($booking);
 
             $booking->fill(collect($data)->only([
                 'tax_percentage',
@@ -483,6 +496,15 @@ class BookingService
             ->update($attributes);
     }
 
+    private function ensureWarehouseOrdersResolved(Booking $booking): void
+    {
+        if ($booking->serviceOrders()->open()->whereNotNull('warehouse_id')->exists()) {
+            throw ValidationException::withMessages([
+                'booking' => ['Confirm or cancel open warehouse service orders before checking out.'],
+            ]);
+        }
+    }
+
     private function billableNights(Carbon $checkInAt, Carbon $checkOutAt): int
     {
         return max(1, (int) ceil($checkInAt->diffInDays($checkOutAt)));
@@ -513,9 +535,11 @@ class BookingService
     {
         return [
             'room.roomCategory',
+            'room.miniBar',
             'payments',
             'foodOrders.items.menu.menuCategory',
             'serviceOrders.items.item.itemCategory',
+            'serviceOrders.warehouse',
         ];
     }
 
@@ -544,7 +568,7 @@ class BookingService
         return $this->foodOrderAmount($booking) + $this->serviceOrderAmount($booking);
     }
 
-    private function balanceAmount(Booking $booking): float
+    public function balanceAmount(Booking $booking): float
     {
         return max(0, round($this->payableAmount($booking) - (float) $booking->paid_amount, 2));
     }
@@ -567,7 +591,7 @@ class BookingService
         }
 
         return (float) $booking->serviceOrders
-            ->reject(fn ($serviceOrder) => $serviceOrder->status === ServiceOrderStatusEnum::Cancelled)
+            ->filter(fn ($serviceOrder) => $serviceOrder->isBillable())
             ->sum(fn ($serviceOrder) => (float) $serviceOrder->total_amount);
     }
 

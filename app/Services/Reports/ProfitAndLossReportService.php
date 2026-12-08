@@ -5,7 +5,6 @@ namespace App\Services\Reports;
 use App\Enums\BookingStatusEnum;
 use App\Enums\CashbookTransactionTypeEnum;
 use App\Enums\FoodOrderStatusEnum;
-use App\Enums\ServiceOrderStatusEnum;
 use App\Enums\StockInStatusEnum;
 use App\Models\Booking;
 use App\Models\CashbookTransaction;
@@ -14,6 +13,7 @@ use App\Models\FoodOrder;
 use App\Models\FoodOrderItem;
 use App\Models\InventoryLedger;
 use App\Models\ServiceOrder;
+use App\Models\ServiceOrderItem;
 use App\Models\StockIn;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -36,7 +36,7 @@ class ProfitAndLossReportService
         $foodOrders = FoodOrder::query()->whereIn('booking_id', $bookingIds)
             ->where('status', '!=', FoodOrderStatusEnum::Cancelled);
         $serviceOrders = ServiceOrder::query()->whereIn('booking_id', $bookingIds)
-            ->where('status', '!=', ServiceOrderStatusEnum::Cancelled);
+            ->billable();
 
         $roomRevenue = $this->netRevenue($bookings);
         $foodRevenue = $this->netRevenue($foodOrders);
@@ -64,15 +64,20 @@ class ProfitAndLossReportService
         $stockCosts = InventoryLedger::query()->where('transaction_type', 'out')
             ->where('transaction_date', '>=', $start)
             ->where('transaction_date', '<', $end);
+        $serviceCosts = InventoryLedger::query()->where('transaction_type', 'service_order')
+            ->where('reference_type', (new ServiceOrderItem)->getMorphClass())
+            ->whereIn('reference_id', ServiceOrderItem::query()->select('id')
+                ->whereIn('service_order_id', (clone $serviceOrders)->select('id')));
         $missingCostCount = (clone $foodCosts)->whereNull('total_cost')->count()
-            + (clone $stockCosts)->whereNull('total_cost')->count();
+            + (clone $stockCosts)->whereNull('total_cost')->count()
+            + (clone $serviceCosts)->whereNull('total_cost')->count();
         $recordedFoodCosts = round((float) $foodCosts->sum('total_cost'), 2);
         $recordedStockCosts = round((float) $stockCosts->sum('total_cost'), 2);
         $depreciation = (float) FixedAssetDepreciation::query()
             ->where('period', '>=', $filters['date_from'])
             ->where('period', '<=', $filters['date_to'])->sum('amount');
         $totalRevenue = $roomRevenue + $foodRevenue + $serviceRevenue + $otherIncome;
-        $recordedCosts = $recordedFoodCosts + $recordedStockCosts;
+        $recordedCosts = $recordedFoodCosts + $recordedStockCosts + round((float) $serviceCosts->sum('total_cost'), 2);
         $totalExpenses = $operatingExpenses + $stockInExpense + $depreciation;
         $grossProfit = $totalRevenue - $recordedCosts;
         $netProfit = $grossProfit - $totalExpenses;

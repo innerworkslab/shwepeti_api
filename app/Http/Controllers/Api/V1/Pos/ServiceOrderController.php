@@ -7,10 +7,12 @@ use App\Http\Requests\Pos\ServiceOrders\ListServiceOrderRequest;
 use App\Http\Requests\Pos\ServiceOrders\SaveServiceOrderRequest;
 use App\Http\Requests\Pos\ServiceOrders\UpdateServiceOrderStatusRequest;
 use App\Http\Resources\Pos\ServiceOrders\PosServiceOrderResource;
+use App\Http\Resources\Warehouses\WarehouseResource;
 use App\Models\ServiceOrder;
 use App\Services\ServiceOrders\ServiceOrderService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class ServiceOrderController extends Controller
 {
@@ -35,7 +37,17 @@ class ServiceOrderController extends Controller
     {
         return ApiResponse::resource(
             'Service order retrieved successfully.',
-            PosServiceOrderResource::make($serviceOrder->load(['booking', 'room.roomCategory', 'items.item.itemCategory'])),
+            $this->serviceOrderService->resource($serviceOrder),
+        );
+    }
+
+    public function warehouses(Request $request): JsonResponse
+    {
+        $data = $request->validate(['booking_id' => ['required', 'integer', 'exists:bookings,id']]);
+
+        return ApiResponse::resource(
+            'Service order warehouses retrieved successfully.',
+            WarehouseResource::collection($this->serviceOrderService->warehouses((int) $data['booking_id'])),
         );
     }
 

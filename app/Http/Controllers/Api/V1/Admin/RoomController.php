@@ -39,7 +39,7 @@ class RoomController extends Controller
 
     public function show(Room $room): JsonResponse
     {
-        return ApiResponse::resource('Room retrieved successfully.', RoomResource::make($room->load(['roomCategory', 'beds'])));
+        return ApiResponse::resource('Room retrieved successfully.', RoomResource::make($room->load(['roomCategory', 'beds', 'miniBar'])));
     }
 
     public function destroy(Request $request, Room $room): JsonResponse
