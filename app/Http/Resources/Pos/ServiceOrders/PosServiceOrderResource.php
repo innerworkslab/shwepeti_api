@@ -5,6 +5,7 @@ namespace App\Http\Resources\Pos\ServiceOrders;
 use App\Http\Resources\Concerns\FormatsDateTime;
 use App\Http\Resources\Pos\Bookings\PosBookingResource;
 use App\Http\Resources\Pos\Rooms\PosRoomResource;
+use App\Http\Resources\Warehouses\WarehouseResource;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -26,6 +27,11 @@ class PosServiceOrderResource extends JsonResource
             'order_no' => $this->order_no,
             'type' => $this->type?->value,
             'status' => $this->status?->value,
+            'warehouse_id' => $this->warehouse_id,
+            'warehouse_type' => $this->whenLoaded('warehouse', fn () => $this->warehouse?->type?->value),
+            'warehouse' => WarehouseResource::make($this->whenLoaded('warehouse')),
+            'stock_posted_at' => $this->dateTime($this->stock_posted_at),
+            'is_billable' => $this->isBillable(),
             'subtotal' => $this->subtotal,
             'discount_amount' => $this->discount_amount,
             'tax_amount' => $this->tax_amount,

@@ -11,14 +11,18 @@ use App\Models\Item;
 use App\Models\Room;
 use App\Models\ServiceOrder;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class HotelReportService
 {
+    private const string SERVICE_BILL_DATE = 'COALESCE(stock_posted_at, created_at)';
+
     /**
-     * @param  array{date?: string, date_from?: string, date_to?: string, room_id?: int, room_category_id?: int, item_category_id?: int, warehouse_id?: int, page?: int, per_page?: int}  $filters
+     * @param  array{date?: string, date_from?: string, date_to?: string, room_id?: int, room_category_id?: int, item_category_id?: int, warehouse_id?: int, warehouse_type?: string, page?: int, per_page?: int}  $filters
      * @return array<string, mixed>
      */
     public function get(string $report, array $filters, bool $paginate = true): array
@@ -65,7 +69,7 @@ class HotelReportService
             ->when($filters['room_category_id'] ?? null, fn (Builder $query, int|string $id) => $query->whereHas('room', fn (Builder $room) => $room->withTrashed()->where('room_category_id', $id)));
     }
 
-    private function period(Builder $query, string $column, CarbonImmutable $start, CarbonImmutable $end): Builder
+    private function period(Builder $query, string|Expression $column, CarbonImmutable $start, CarbonImmutable $end): Builder
     {
         return $query->where($column, '>=', $start)->where($column, '<', $end);
     }
@@ -128,7 +132,7 @@ class HotelReportService
     {
         $charges = (float) $booking->total_amount
             + $booking->foodOrders->reject(fn (FoodOrder $order): bool => $order->status->value === 'cancelled')->sum('total_amount')
-            + $booking->serviceOrders->reject(fn (ServiceOrder $order): bool => $order->status->value === 'cancelled')->sum('total_amount');
+            + $booking->serviceOrders->filter(fn (ServiceOrder $order): bool => $order->isBillable())->sum('total_amount');
         $deposit = $booking->payments->where('payment_type.value', 'deposit')->sum('amount');
         $paid = $booking->payments->whereIn('payment_type.value', ['partial', 'checkout'])->sum('amount');
         $refund = $booking->payments->where('payment_type.value', 'refund')->sum('amount');
@@ -144,10 +148,14 @@ class HotelReportService
     /** @param array<string, mixed> $filters */
     private function orders(string $model, CarbonImmutable $start, CarbonImmutable $end, array $filters): Builder
     {
-        return $this->period($model::query()->where('status', '!=', 'cancelled'), 'created_at', $start, $end)
+        $serviceOrders = $model === ServiceOrder::class;
+        $query = $serviceOrders ? ServiceOrder::query()->billable() : $model::query()->where('status', '!=', 'cancelled');
+        $date = $serviceOrders ? DB::raw(self::SERVICE_BILL_DATE) : 'created_at';
+
+        return $this->period($query, $date, $start, $end)
             ->when($filters['room_id'] ?? null, fn (Builder $query, int|string $id) => $query->where('room_id', $id))
             ->with(['room' => fn ($query) => $query->withTrashed(), 'booking' => fn ($query) => $query->withTrashed()])
-            ->orderBy('created_at')->orderBy('id');
+            ->orderBy($date)->orderBy('id');
     }
 
     /** @param array<string, mixed> $filters
@@ -195,13 +203,13 @@ class HotelReportService
     {
         $orders = $this->orders(ServiceOrder::class, $start, $end, $filters)->with('items.item')->get();
         $rows = $orders->flatMap(fn (ServiceOrder $order): Collection => $order->items->map(fn ($item): array => [
-            'date' => $order->created_at->toDateString(), 'order_no' => $order->order_no, 'room' => $order->room?->name,
+            'date' => ($order->stock_posted_at ?? $order->created_at)->toDateString(), 'order_no' => $order->order_no, 'room' => $order->room?->name,
             'guest' => $order->booking?->guest_name, 'charge_type' => $order->type->value,
             'description' => $item->note ?? $item->item?->name, 'qty' => $item->qty, 'amount' => $item->total,
         ]));
 
         return ['rows' => $rows->all(), 'summary' => ['item_total' => $this->decimal($rows->sum('amount')), 'total_other_bill_revenue' => $this->decimal($orders->sum('total_amount'))],
-            'notes' => ['Non-cancelled service orders by creation date. Rows show gross item amounts; the revenue total includes order discounts and tax.']];
+            'notes' => ['Warehouse service orders are billed on confirmation date. Other service orders use creation date. The revenue total includes discounts and tax.']];
     }
 
     /** @param array<string, mixed> $filters
@@ -211,15 +219,15 @@ class HotelReportService
     {
         $items = Item::query()->with(['itemCategory', 'stockUnit'])->filter($filters)->orderBy('id');
         if ($lowStock) {
-            $items->where('is_active', true)->withSum(['stockBalances as current_stock' => fn (Builder $query) => $query->when($filters['warehouse_id'] ?? null, fn (Builder $query, int|string $id) => $query->where('warehouse_id', $id))], 'quantity');
+            $items->where('is_active', true)->withSum(['stockBalances as current_stock' => fn (Builder $query) => $query->filter($filters)], 'quantity');
         }
         $movements = $lowStock ? collect() : InventoryLedger::query()
             ->where('transaction_date', '<', $end)
-            ->when($filters['warehouse_id'] ?? null, fn (Builder $query, int|string $id) => $query->where('warehouse_id', $id))
+            ->filter(collect($filters)->only(['warehouse_id', 'warehouse_type', 'room_id'])->all())
             ->select('item_id')
             ->selectRaw('SUM(CASE WHEN transaction_date < ? THEN base_quantity ELSE 0 END) as opening', [$start])
             ->selectRaw("SUM(CASE WHEN transaction_date >= ? AND transaction_type IN ('in', 'transfer_in') THEN base_quantity ELSE 0 END) as stock_in", [$start])
-            ->selectRaw("SUM(CASE WHEN transaction_date >= ? AND transaction_type IN ('out', 'transfer_out', 'food_order') THEN -base_quantity ELSE 0 END) as stock_out", [$start])
+            ->selectRaw("SUM(CASE WHEN transaction_date >= ? AND transaction_type IN ('out', 'transfer_out', 'food_order', 'service_order') THEN -base_quantity ELSE 0 END) as stock_out", [$start])
             ->selectRaw("SUM(CASE WHEN transaction_date >= ? AND transaction_type LIKE 'adjustment_%' THEN base_quantity ELSE 0 END) as adjustment", [$start])
             ->selectRaw('SUM(base_quantity) as current_stock')->groupBy('item_id')->get()->keyBy('item_id');
         $rows = $items->get()->map(function (Item $item) use ($movements, $lowStock): array {
@@ -266,11 +274,11 @@ class HotelReportService
         $bookings = $this->bookings([])->where('status', '!=', 'cancelled')->where('created_at', '<', $end)->with([
             'payments' => fn ($query) => $query->where('paid_at', '<', $end),
             'foodOrders' => fn ($query) => $query->where('created_at', '<', $end),
-            'serviceOrders' => fn ($query) => $query->where('created_at', '<', $end),
+            'serviceOrders' => fn ($query) => $query->billable()->where(DB::raw(self::SERVICE_BILL_DATE), '<', $end),
         ])->get();
         $rooms = Room::withTrashed()->where('created_at', '<', $end)->get();
         $foodByDate = $this->dailyTotals(FoodOrder::query()->where('status', '!=', 'cancelled'), 'created_at', 'total_amount', $start, $end);
-        $otherByDate = $this->dailyTotals(ServiceOrder::query()->where('status', '!=', 'cancelled'), 'created_at', 'total_amount', $start, $end);
+        $otherByDate = $this->dailyTotals(ServiceOrder::query()->billable(), self::SERVICE_BILL_DATE, 'total_amount', $start, $end);
         $receiptsByDate = $this->dailyTotals(BookingPayment::query()->where('payment_type', '!=', 'refund'), 'paid_at', 'amount', $start, $end);
         $refundsByDate = $this->dailyTotals(BookingPayment::query()->where('payment_type', 'refund'), 'paid_at', 'amount', $start, $end);
         $rows = [];
@@ -291,7 +299,7 @@ class HotelReportService
                     $snapshot = clone $booking;
                     $snapshot->setRelation('payments', $booking->payments->filter(fn (BookingPayment $payment): bool => $payment->paid_at->lt($next)));
                     $snapshot->setRelation('foodOrders', $booking->foodOrders->filter(fn (FoodOrder $order): bool => $order->created_at->lt($next)));
-                    $snapshot->setRelation('serviceOrders', $booking->serviceOrders->filter(fn (ServiceOrder $order): bool => $order->created_at->lt($next)));
+                    $snapshot->setRelation('serviceOrders', $booking->serviceOrders->filter(fn (ServiceOrder $order): bool => ($order->stock_posted_at ?? $order->created_at)->lt($next)));
 
                     return (float) $this->balanceRow($snapshot)['outstanding'];
                 });
@@ -311,7 +319,7 @@ class HotelReportService
         }
 
         return ['rows' => $rows, 'notes' => [
-            'Room revenue is billed on checkout date; food and other bills on order creation date. Totals include tax and service charges after discounts. Cancelled records are excluded.',
+            'Room revenue uses checkout date. Warehouse service orders use confirmation date. Food and other service orders use creation date. Totals include tax and service charges after discounts.',
             'Receipts use payment date and include deposits; refunds are separate. Outstanding is the sum of positive booking balances, not revenue minus receipts.',
             'Outstanding uses currently recorded booking charges and orders/payments up to each day end; later edits to charges cannot be reconstructed.',
             'Occupancy is at day end, or now for today. Available rooms equal total rooms minus occupied rooms, including unoccupied rooms in housekeeping or maintenance states.',
@@ -321,7 +329,7 @@ class HotelReportService
     /** @return Collection<string, string> */
     private function dailyTotals(Builder $query, string $dateColumn, string $amountColumn, CarbonImmutable $start, CarbonImmutable $end): Collection
     {
-        return $this->period($query, $dateColumn, $start, $end)
+        return $this->period($query, DB::raw($dateColumn), $start, $end)
             ->selectRaw("DATE({$dateColumn}) as report_date, SUM({$amountColumn}) as total")
             ->groupByRaw("DATE({$dateColumn})")->pluck('total', 'report_date');
     }

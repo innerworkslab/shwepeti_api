@@ -6,14 +6,16 @@ use App\Enums\ServiceOrderTypeEnum;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Pos\Items\ListItemRequest;
 use App\Http\Resources\Items\ItemResource;
+use App\Http\Resources\Items\ItemWarehouseBalanceResource;
 use App\Models\Item;
 use App\Models\ItemCategory;
+use App\Services\Items\ItemService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 
 class ItemController extends Controller
 {
-    public function index(ListItemRequest $request): JsonResponse
+    public function index(ListItemRequest $request, ItemService $itemService): JsonResponse
     {
         $filters = array_merge($request->validated(), [
             'is_active' => true,
@@ -26,6 +28,12 @@ class ItemController extends Controller
         }
 
         unset($filters['category']);
+
+        if (isset($filters['warehouse_id'])) {
+            $items = $itemService->byWarehouse((int) $filters['warehouse_id'], $filters, onlyAvailable: true);
+
+            return ApiResponse::resource('Warehouse items retrieved successfully.', ItemWarehouseBalanceResource::collection($items));
+        }
 
         $query = Item::query()
             ->with(['itemCategory', 'stockUnit', 'unitConversions.fromUnit', 'unitConversions.toUnit'])

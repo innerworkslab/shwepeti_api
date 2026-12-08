@@ -7,6 +7,8 @@ use App\Models\InventoryLedger;
 use App\Models\InventoryStockBalance;
 use App\Models\Item;
 use App\Models\ItemCategory;
+use App\Models\Room;
+use App\Models\RoomCategory;
 use App\Models\Unit;
 use App\Models\UnitGroup;
 use App\Models\User;
@@ -315,6 +317,60 @@ class InventoryManagementModuleTest extends TestCase
             ->assertJsonPath('data.0.in_balance', '2.000000')
             ->assertJsonPath('data.0.out_balance', '3.000000')
             ->assertJsonPath('data.0.closing_balance', '14.000000');
+    }
+
+    public function test_posted_transfer_moves_stock_into_a_room_mini_bar_and_back(): void
+    {
+        [$item, $warehouse, $unit] = $this->inventorySetup();
+        $category = RoomCategory::query()->create(['name' => 'Standard']);
+        $room = Room::query()->create(['name' => 'Room 101', 'room_category_id' => $category->id]);
+        $miniBar = $room->miniBar()->firstOrFail();
+        $headers = $this->authHeaders();
+        InventoryStockBalance::query()->create([
+            'item_id' => $item->id,
+            'warehouse_id' => $warehouse->id,
+            'quantity' => 10,
+            'available_quantity' => 10,
+        ]);
+
+        $transfer = $this->withHeaders($headers)->postJson('/api/v1/admin/inventory-transfers', [
+            'from_warehouse_id' => $warehouse->id,
+            'to_warehouse_id' => $miniBar->id,
+            'transaction_date' => now()->toDateString(),
+            'items' => [['item_id' => $item->id, 'unit_id' => $unit->id, 'quantity' => 4]],
+        ])->assertCreated()->assertJsonPath('data.to_warehouse.type', 'mini_bar');
+        $transferId = $transfer->json('data.id');
+
+        $this->assertDatabaseMissing('inventory_stock_balances', ['warehouse_id' => $miniBar->id]);
+        $this->withHeaders($headers)->postJson("/api/v1/admin/inventory-transfers/{$transferId}/status", [
+            'status' => 'posted',
+        ])->assertOk();
+
+        $return = $this->withHeaders($headers)->postJson('/api/v1/admin/inventory-transfers', [
+            'from_warehouse_id' => $miniBar->id,
+            'to_warehouse_id' => $warehouse->id,
+            'transaction_date' => now()->toDateString(),
+            'items' => [['item_id' => $item->id, 'unit_id' => $unit->id, 'quantity' => 1]],
+        ])->assertCreated();
+        $returnId = $return->json('data.id');
+        $this->withHeaders($headers)->postJson("/api/v1/admin/inventory-transfers/{$returnId}/status", [
+            'status' => 'posted',
+        ])->assertOk();
+
+        $this->assertDatabaseHas('inventory_stock_balances', [
+            'warehouse_id' => $warehouse->id, 'item_id' => $item->id, 'quantity' => 7,
+        ]);
+        $this->withHeaders($headers)
+            ->getJson("/api/v1/admin/inventory-stock-balances?warehouse_type=mini_bar&room_id={$room->id}")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.warehouse.room_id', $room->id)
+            ->assertJsonPath('data.0.quantity', '3.000000')
+            ->assertJsonPath('data.0.in_balance', '4.000000')
+            ->assertJsonPath('data.0.out_balance', '1.000000');
+        $this->withHeaders($headers)
+            ->getJson("/api/v1/admin/inventory-ledgers?warehouse_type=mini_bar&room_id={$room->id}")
+            ->assertOk()->assertJsonCount(2, 'data');
     }
 
     /**

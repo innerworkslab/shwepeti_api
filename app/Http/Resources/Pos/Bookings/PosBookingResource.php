@@ -3,7 +3,6 @@
 namespace App\Http\Resources\Pos\Bookings;
 
 use App\Enums\FoodOrderStatusEnum;
-use App\Enums\ServiceOrderStatusEnum;
 use App\Http\Resources\Concerns\FormatsDateTime;
 use App\Http\Resources\Pos\FoodOrders\PosFoodOrderResource;
 use App\Http\Resources\Pos\Rooms\PosRoomResource;
@@ -103,7 +102,7 @@ class PosBookingResource extends JsonResource
     private function foodOrderAmount(): float
     {
         if (! $this->resource->relationLoaded('foodOrders')) {
-            return 0;
+            return (float) $this->food_order_amount;
         }
 
         return (float) $this->foodOrders
@@ -114,11 +113,11 @@ class PosBookingResource extends JsonResource
     private function serviceOrderAmount(): float
     {
         if (! $this->resource->relationLoaded('serviceOrders')) {
-            return 0;
+            return (float) $this->service_order_amount;
         }
 
         return (float) $this->serviceOrders
-            ->reject(fn ($serviceOrder) => $serviceOrder->status === ServiceOrderStatusEnum::Cancelled)
+            ->filter(fn ($serviceOrder) => $serviceOrder->isBillable())
             ->sum(fn ($serviceOrder) => (float) $serviceOrder->total_amount);
     }
 }

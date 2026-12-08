@@ -4,6 +4,7 @@ namespace App\Http\Resources\Rooms;
 
 use App\Http\Resources\Concerns\FormatsDateTime;
 use App\Http\Resources\RoomCategories\RoomCategoryResource;
+use App\Http\Resources\Warehouses\WarehouseResource;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -19,6 +20,7 @@ class RoomResource extends JsonResource
         return [
             'id' => $this->id,
             'name' => $this->name,
+            'mini_bar' => WarehouseResource::make($this->whenLoaded('miniBar')),
             'room_category_id' => $this->room_category_id,
             'room_category' => RoomCategoryResource::make($this->whenLoaded('roomCategory')),
             'price' => $this->price,

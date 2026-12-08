@@ -65,6 +65,8 @@ Route::prefix('v1/pos')->name('pos.')->group(function (): void {
             ->middlewareFor('show', 'feature:food_orders.view');
         Route::post('food-orders/{foodOrder}/status', [FoodOrderController::class, 'status'])->middleware('feature:food_orders.update_status');
 
+        Route::get('service-orders/warehouses', [ServiceOrderController::class, 'warehouses'])
+            ->middleware('feature:service_orders.create')->name('service-orders.warehouses');
         Route::apiResource('service-orders', ServiceOrderController::class)->only(['index', 'store', 'show'])
             ->middlewareFor('index', 'feature:service_orders.view')
             ->middlewareFor('store', 'feature:service_orders.create')

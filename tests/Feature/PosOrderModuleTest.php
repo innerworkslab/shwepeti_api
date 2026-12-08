@@ -7,6 +7,7 @@ use App\Enums\ServiceOrderStatusEnum;
 use App\Enums\ServiceOrderTypeEnum;
 use App\Enums\UserPortalAccessEnum;
 use App\Enums\UserRoleEnum;
+use App\Models\Cashbook;
 use App\Models\InventoryLedger;
 use App\Models\InventoryStockBalance;
 use App\Models\Item;
@@ -277,6 +278,149 @@ class PosOrderModuleTest extends TestCase
             ])
             ->assertUnprocessable()
             ->assertJsonPath('success', false);
+    }
+
+    public function test_mini_bar_confirmation_posts_stock_once_and_charges_checkout(): void
+    {
+        $item = $this->createServiceItem('amenity', ['price' => 20]);
+        $headers = $this->posAuthHeaders();
+        [$bookingId, $room] = $this->createCheckedInBooking($headers);
+        $miniBar = $room->miniBar()->firstOrFail();
+        InventoryStockBalance::query()->create([
+            'item_id' => $item->id, 'warehouse_id' => $miniBar->id, 'quantity' => 5, 'available_quantity' => 5,
+        ]);
+        $cashbook = Cashbook::query()->create(['code' => 'CASH', 'name' => 'Cash', 'type' => 'cash']);
+        $checkout = ['cashbook_id' => $cashbook->id, 'payment_method' => 'cash', 'amount' => 100];
+
+        $order = $this->withHeaders($headers)->postJson('/api/v1/pos/service-orders', [
+            'booking_id' => $bookingId,
+            'type' => 'item',
+            'warehouse_type' => 'mini_bar',
+            'items' => [['item_id' => $item->id, 'qty' => 2]],
+        ])->assertCreated()
+            ->assertJsonPath('data.warehouse_id', $miniBar->id)
+            ->assertJsonPath('data.is_billable', false);
+        $orderId = $order->json('data.id');
+
+        $this->getJson("/api/v1/pos/bookings/{$bookingId}")->assertOk()
+            ->assertJsonPath('data.service_order_amount', '0.00');
+        $this->postJson("/api/v1/pos/bookings/{$bookingId}/checkout", $checkout)
+            ->assertUnprocessable()->assertJsonValidationErrors('booking');
+
+        $this->postJson("/api/v1/pos/service-orders/{$orderId}/status", ['status' => 'completed'])
+            ->assertOk()->assertJsonPath('data.is_billable', true)
+            ->assertJsonPath('data.booking.balance_amount', '140.00')
+            ->assertJsonPath('data.warehouse_type', 'mini_bar');
+        $this->postJson("/api/v1/pos/service-orders/{$orderId}/status", ['status' => 'completed'])
+            ->assertOk();
+
+        $this->assertDatabaseHas('inventory_stock_balances', [
+            'item_id' => $item->id, 'warehouse_id' => $miniBar->id, 'quantity' => 3, 'available_quantity' => 3,
+        ]);
+        $this->assertDatabaseCount('inventory_ledgers', 1);
+        $this->assertDatabaseHas('inventory_ledgers', [
+            'warehouse_id' => $miniBar->id, 'transaction_type' => 'service_order',
+            'reference_type' => 'service_order_item', 'reference_id' => $order->json('data.items.0.id'),
+            'base_quantity' => -2,
+        ]);
+        $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'balance_amount' => 140]);
+        $this->postJson("/api/v1/pos/bookings/{$bookingId}/checkout", $checkout)
+            ->assertUnprocessable()->assertJsonValidationErrors('amount');
+        $this->postJson("/api/v1/pos/bookings/{$bookingId}/checkout", [...$checkout, 'amount' => 140])
+            ->assertOk()->assertJsonPath('data.service_order_amount', '40.00')
+            ->assertJsonPath('data.balance_amount', '0.00');
+    }
+
+    public function test_other_warehouse_order_rolls_back_when_available_stock_is_insufficient(): void
+    {
+        $item = $this->createServiceItem('amenity', ['price' => 15]);
+        $headers = $this->posAuthHeaders();
+        [$bookingId, $room] = $this->createCheckedInBooking($headers);
+        $warehouse = Warehouse::query()->create(['code' => 'MAIN', 'name' => 'Main']);
+        InventoryStockBalance::query()->create([
+            'item_id' => $item->id, 'warehouse_id' => $warehouse->id,
+            'quantity' => 5, 'reserved_quantity' => 2, 'available_quantity' => 3,
+        ]);
+        $payload = [
+            'booking_id' => $bookingId,
+            'type' => 'item',
+            'warehouse_type' => 'other',
+            'warehouse_id' => $warehouse->id,
+            'items' => [['item_id' => $item->id, 'qty' => 2], ['item_id' => $item->id, 'qty' => 2]],
+        ];
+
+        $this->withHeaders($headers)->postJson('/api/v1/pos/service-orders', [
+            ...$payload, 'warehouse_id' => $room->miniBar()->firstOrFail()->id,
+        ])->assertUnprocessable()->assertJsonValidationErrors('warehouse_id');
+        $order = $this->postJson('/api/v1/pos/service-orders', $payload)->assertCreated();
+        $orderId = $order->json('data.id');
+        $this->postJson("/api/v1/pos/service-orders/{$orderId}/status", ['status' => 'completed'])
+            ->assertUnprocessable()->assertJsonValidationErrors('items');
+
+        $this->assertDatabaseCount('inventory_ledgers', 0);
+        $this->assertDatabaseHas('inventory_stock_balances', [
+            'warehouse_id' => $warehouse->id, 'quantity' => 5, 'available_quantity' => 3,
+        ]);
+        $this->getJson("/api/v1/pos/service-orders/{$orderId}")->assertOk()
+            ->assertJsonPath('data.status', 'pending')
+            ->assertJsonPath('data.is_billable', false);
+
+        $orderId = $this->postJson('/api/v1/pos/service-orders', [
+            ...$payload, 'items' => [['item_id' => $item->id, 'qty' => 2]],
+        ])->assertCreated()->json('data.id');
+        $this->postJson("/api/v1/pos/service-orders/{$orderId}/status", ['status' => 'completed'])
+            ->assertOk()->assertJsonPath('data.warehouse_type', 'other');
+        $this->assertDatabaseHas('inventory_stock_balances', [
+            'warehouse_id' => $warehouse->id, 'quantity' => 3, 'available_quantity' => 1,
+        ]);
+    }
+
+    public function test_pos_lists_the_booking_mini_bar_and_available_warehouse_items(): void
+    {
+        $item = $this->createServiceItem('amenity');
+        $headers = $this->posAuthHeaders();
+        [$bookingId, $room] = $this->createCheckedInBooking($headers);
+        $miniBar = $room->miniBar()->firstOrFail();
+        $this->createAvailableRoom();
+        $warehouse = Warehouse::query()->create(['code' => 'MAIN', 'name' => 'Main']);
+        Warehouse::query()->create(['code' => 'OLD', 'name' => 'Inactive', 'is_active' => false]);
+        InventoryStockBalance::query()->create([
+            'item_id' => $item->id, 'warehouse_id' => $miniBar->id, 'quantity' => 3, 'available_quantity' => 3,
+        ]);
+
+        $this->withHeaders($headers)->getJson("/api/v1/pos/service-orders/warehouses?booking_id={$bookingId}")
+            ->assertOk()->assertJsonPath('data.*.id', [$miniBar->id, $warehouse->id]);
+        $this->getJson("/api/v1/pos/items?warehouse_id={$miniBar->id}")
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $item->id)
+            ->assertJsonPath('data.0.available_quantity', '3.000000');
+    }
+
+    public function test_room_move_requires_open_mini_bar_orders_to_be_resolved(): void
+    {
+        $this->travelTo(now()->startOfDay()->addHours(12));
+        $item = $this->createServiceItem('amenity');
+        $headers = $this->posAuthHeaders();
+        [$bookingId, $source] = $this->createCheckedInBooking($headers);
+        $destination = $this->createAvailableRoom();
+        $orderPayload = [
+            'booking_id' => $bookingId,
+            'type' => 'item',
+            'warehouse_type' => 'mini_bar',
+            'items' => [['item_id' => $item->id, 'qty' => 1]],
+        ];
+        $move = ['id' => $bookingId, 'room_id' => $destination->id];
+        $orderId = $this->withHeaders($headers)->postJson('/api/v1/pos/service-orders', $orderPayload)
+            ->assertCreated()->assertJsonPath('data.warehouse_id', $source->miniBar()->firstOrFail()->id)->json('data.id');
+
+        $this->postJson('/api/v1/pos/bookings', $move)
+            ->assertUnprocessable()->assertJsonValidationErrors('room_id');
+        $this->postJson("/api/v1/pos/service-orders/{$orderId}/status", ['status' => 'cancelled'])
+            ->assertOk()->assertJsonPath('data.is_billable', false);
+        $this->postJson('/api/v1/pos/bookings', $move)
+            ->assertOk()->assertJsonPath('data.room_id', $destination->id);
+        $this->postJson('/api/v1/pos/service-orders', $orderPayload)->assertCreated()
+            ->assertJsonPath('data.warehouse_id', $destination->miniBar()->firstOrFail()->id);
+        $this->assertDatabaseCount('inventory_ledgers', 0);
     }
 
     public function test_it_lists_pos_menus_and_service_items(): void

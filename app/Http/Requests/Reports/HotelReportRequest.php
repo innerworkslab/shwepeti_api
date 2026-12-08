@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Reports;
 
+use App\Enums\WarehouseTypeEnum;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class HotelReportRequest extends FormRequest
 {
@@ -24,7 +26,7 @@ class HotelReportRequest extends FormRequest
         return true;
     }
 
-    /** @return array<string, array<int, string>> */
+    /** @return array<string, mixed> */
     public function rules(): array
     {
         return [
@@ -35,6 +37,7 @@ class HotelReportRequest extends FormRequest
             'room_category_id' => ['sometimes', 'integer', 'exists:room_categories,id'],
             'item_category_id' => ['sometimes', 'integer', 'exists:item_categories,id'],
             'warehouse_id' => ['sometimes', 'integer', 'exists:warehouses,id'],
+            'warehouse_type' => ['sometimes', Rule::enum(WarehouseTypeEnum::class)],
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ];

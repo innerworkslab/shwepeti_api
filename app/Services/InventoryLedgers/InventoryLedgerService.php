@@ -6,10 +6,12 @@ use App\Models\InventoryAdjustment;
 use App\Models\InventoryLedger;
 use App\Models\InventoryStockBalance;
 use App\Models\InventoryTransfer;
+use App\Models\ServiceOrder;
 use App\Models\StockIn;
 use App\Models\StockOut;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -114,7 +116,7 @@ class InventoryLedgerService
                 $fromBalance = $this->balance($line->item_id, $transfer->from_warehouse_id);
                 $fromQuantity = (float) $fromBalance->quantity - (float) $line->base_quantity;
 
-                if ($fromQuantity < 0) {
+                if ($fromQuantity < (float) $fromBalance->reserved_quantity) {
                     throw ValidationException::withMessages([
                         'items' => ["Insufficient stock for item {$line->item_id} in warehouse {$transfer->from_warehouse_id}."],
                     ]);
@@ -172,6 +174,46 @@ class InventoryLedgerService
                 ]);
             }
         });
+    }
+
+    public function postServiceOrder(ServiceOrder $order, Carbon $postedAt, ?User $actor = null): void
+    {
+        $order->loadMissing('items.item');
+
+        foreach ($order->items->sortBy('item_id') as $line) {
+            $balance = InventoryStockBalance::query()
+                ->where('item_id', $line->item_id)
+                ->where('warehouse_id', $order->warehouse_id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($balance === null || (float) $balance->quantity - (float) $balance->reserved_quantity < $line->qty) {
+                throw ValidationException::withMessages([
+                    'items' => ["Insufficient stock for {$line->item->name} in warehouse {$order->warehouse_id}."],
+                ]);
+            }
+
+            $newQuantity = (float) $balance->quantity - $line->qty;
+            $balance->update([
+                'quantity' => $this->decimal($newQuantity),
+                'available_quantity' => $this->decimal($newQuantity - (float) $balance->reserved_quantity),
+            ]);
+
+            InventoryLedger::query()->create([
+                'item_id' => $line->item_id,
+                'warehouse_id' => $order->warehouse_id,
+                'transaction_type' => 'service_order',
+                'reference_type' => $line->getMorphClass(),
+                'reference_id' => $line->id,
+                'quantity' => $line->qty,
+                'unit_id' => $line->item->stock_unit_id,
+                'base_quantity' => -$line->qty,
+                'balance_quantity' => $this->decimal($newQuantity),
+                'transaction_date' => $postedAt,
+                'remark' => "Service order {$order->order_no}",
+                'created_by' => $actor?->id,
+            ]);
+        }
     }
 
     public function postAdjustment(InventoryAdjustment $adjustment, ?User $actor = null): void

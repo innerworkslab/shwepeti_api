@@ -15,6 +15,8 @@ use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
 #[Fillable([
     'booking_id',
     'room_id',
+    'warehouse_id',
+    'stock_posted_at',
     'order_no',
     'type',
     'status',
@@ -35,6 +37,7 @@ class ServiceOrder extends Model implements AuditableContract
         return [
             'type' => ServiceOrderTypeEnum::class,
             'status' => ServiceOrderStatusEnum::class,
+            'stock_posted_at' => 'datetime',
             'subtotal' => 'decimal:2',
             'discount_amount' => 'decimal:2',
             'tax_amount' => 'decimal:2',
@@ -57,6 +60,28 @@ class ServiceOrder extends Model implements AuditableContract
         return $this->hasMany(ServiceOrderItem::class);
     }
 
+    public function warehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class);
+    }
+
+    public function isBillable(): bool
+    {
+        return $this->status !== ServiceOrderStatusEnum::Cancelled
+            && ($this->warehouse_id === null || $this->stock_posted_at !== null);
+    }
+
+    public function scopeBillable(Builder $query): Builder
+    {
+        return $query->where('status', '!=', ServiceOrderStatusEnum::Cancelled)
+            ->where(fn (Builder $query) => $query->whereNull('warehouse_id')->orWhereNotNull('stock_posted_at'));
+    }
+
+    public function scopeOpen(Builder $query): Builder
+    {
+        return $query->whereIn('status', [ServiceOrderStatusEnum::Pending, ServiceOrderStatusEnum::Processing]);
+    }
+
     /**
      * @param  Builder<ServiceOrder>  $query
      * @param  array<string, mixed>  $filters
@@ -67,6 +92,7 @@ class ServiceOrder extends Model implements AuditableContract
         return $query
             ->when($filters['booking_id'] ?? null, fn (Builder $query, mixed $bookingId) => $query->where('booking_id', $bookingId))
             ->when($filters['room_id'] ?? null, fn (Builder $query, mixed $roomId) => $query->where('room_id', $roomId))
+            ->when($filters['warehouse_id'] ?? null, fn (Builder $query, mixed $warehouseId) => $query->where('warehouse_id', $warehouseId))
             ->when($filters['type'] ?? null, fn (Builder $query, string $type) => $query->where('type', $type))
             ->when($filters['status'] ?? null, fn (Builder $query, string $status) => $query->where('status', $status));
     }

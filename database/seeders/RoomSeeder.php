@@ -72,6 +72,7 @@ class RoomSeeder extends Seeder
                 'price' => $roomData['price'],
                 'status' => $roomData['status'],
             ]);
+            $room->ensureMiniBar();
 
             $bedTypes = collect($roomData['beds'])->pluck('bed_type')->all();
             $room->beds()->whereNotIn('bed_type', $bedTypes)->delete();

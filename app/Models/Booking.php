@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\BookingChargeTypeEnum;
 use App\Enums\BookingStatusEnum;
 use App\Enums\BookingTypeEnum;
+use App\Enums\FoodOrderStatusEnum;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -98,6 +99,14 @@ class Booking extends Model implements AuditableContract
     public function serviceOrders(): HasMany
     {
         return $this->hasMany(ServiceOrder::class);
+    }
+
+    public function scopeWithOrderAmounts(Builder $query): Builder
+    {
+        return $query
+            ->withSum(['foodOrders as food_order_amount' => fn (Builder $orders) => $orders
+                ->where('status', '!=', FoodOrderStatusEnum::Cancelled)], 'total_amount')
+            ->withSum(['serviceOrders as service_order_amount' => fn (Builder $orders) => $orders->billable()], 'total_amount');
     }
 
     /**

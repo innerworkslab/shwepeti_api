@@ -22,6 +22,7 @@ class ListServiceOrderRequest extends FormRequest
         return [
             'booking_id' => ['nullable', 'integer', 'exists:bookings,id'],
             'room_id' => ['nullable', 'integer', 'exists:rooms,id'],
+            'warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'type' => ['nullable', Rule::in(ServiceOrderTypeEnum::values())],
             'status' => ['nullable', Rule::in(ServiceOrderStatusEnum::values())],
             'page' => ['nullable', 'integer', 'min:1'],

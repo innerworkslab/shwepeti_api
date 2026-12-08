@@ -3,9 +3,7 @@
 namespace App\Services\Rooms;
 
 use App\Enums\BookingStatusEnum;
-use App\Enums\FoodOrderStatusEnum;
 use App\Enums\RoomStatusEnum;
-use App\Enums\ServiceOrderStatusEnum;
 use App\Http\Resources\Pos\Rooms\DailyRoomBoardBookingResource;
 use App\Models\Room;
 use Carbon\CarbonImmutable;
@@ -36,10 +34,7 @@ class DailyRoomBoardService
                             $query->orWhere('status', BookingStatusEnum::CheckedIn);
                         }
                     })
-                    ->withSum(['foodOrders as food_order_amount' => fn ($query) => $query
-                        ->where('status', '!=', FoodOrderStatusEnum::Cancelled)], 'total_amount')
-                    ->withSum(['serviceOrders as service_order_amount' => fn ($query) => $query
-                        ->where('status', '!=', ServiceOrderStatusEnum::Cancelled)], 'total_amount')
+                    ->withOrderAmounts()
                     ->orderBy('expected_check_in_at')
                     ->orderBy('id'),
             ])

@@ -3,9 +3,11 @@
 namespace App\Services\InventoryTransfers;
 
 use App\Enums\TransferStatusEnum;
+use App\Enums\WarehouseTypeEnum;
 use App\Http\Resources\InventoryTransfers\InventoryTransferResource;
 use App\Models\InventoryTransfer;
 use App\Models\User;
+use App\Models\Warehouse;
 use App\Services\Inventory\InventoryDocumentService;
 use App\Services\InventoryLedgers\InventoryLedgerService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -35,7 +37,7 @@ class InventoryTransferService
     {
         return DB::transaction(function () use ($data, $actor): InventoryTransferResource {
             if (filled($data['id'] ?? null)) {
-                $existingTransfer = InventoryTransfer::query()->findOrFail($data['id']);
+                $existingTransfer = InventoryTransfer::query()->lockForUpdate()->findOrFail($data['id']);
 
                 if ($existingTransfer->status !== TransferStatusEnum::Draft) {
                     throw ValidationException::withMessages([
@@ -70,6 +72,8 @@ class InventoryTransferService
     public function delete(InventoryTransfer $inventoryTransfer): void
     {
         DB::transaction(function () use ($inventoryTransfer): void {
+            $inventoryTransfer = InventoryTransfer::query()->lockForUpdate()->findOrFail($inventoryTransfer->id);
+
             if ($inventoryTransfer->status !== TransferStatusEnum::Draft) {
                 throw ValidationException::withMessages([
                     'id' => ['Only draft inventory transfer can be deleted.'],
@@ -92,13 +96,20 @@ class InventoryTransferService
             }
 
             if ($status === TransferStatusEnum::Posted->value) {
+                $destination = Warehouse::query()->lockForUpdate()->findOrFail($inventoryTransfer->to_warehouse_id);
+                if ($destination->type === WarehouseTypeEnum::MiniBar && ! $destination->is_active) {
+                    throw ValidationException::withMessages([
+                        'to_warehouse_id' => ['The destination mini bar is inactive.'],
+                    ]);
+                }
+
                 $this->inventoryLedgerService->postTransfer($inventoryTransfer, $actor);
             }
 
             $inventoryTransfer->update(['status' => $status]);
 
             return new InventoryTransferResource($inventoryTransfer->refresh()->load(['fromWarehouse', 'toWarehouse', 'creator', 'items.item', 'items.unit']));
-        });
+        }, attempts: 3);
     }
 
     private function syncItems(InventoryTransfer $transfer, array $items): void

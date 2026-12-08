@@ -6,6 +6,7 @@ enum ServiceOrderTypeEnum: string
 {
     case Amenity = 'amenity';
     case Laundry = 'laundry';
+    case Item = 'item';
 
     /**
      * @return array<int, string>
